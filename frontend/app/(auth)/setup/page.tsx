@@ -11,7 +11,7 @@ type SetupPageProps = {
 export default async function SetupPage({ searchParams }: SetupPageProps) {
   const { code } = await searchParams
   return (
-    <main className="flex min-h-svh items-center justify-center bg-muted/30 p-6">
+    <main className="flex min-h-svh animate-settle items-center justify-center p-6">
       <FirstAdminForm setupCode={typeof code === "string" ? code : ""} />
     </main>
   )

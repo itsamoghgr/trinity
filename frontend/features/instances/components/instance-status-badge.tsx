@@ -16,21 +16,21 @@ const STATUS_LABELS: Record<InstanceStatus, string> = {
 }
 
 const STATUS_COLORS: Partial<Record<InstanceStatus, string>> = {
-  running: "bg-emerald-500/15 text-emerald-700 dark:text-emerald-400",
+  running: "bg-running/12 text-running",
   failed: "bg-destructive/10 text-destructive",
 }
 
-/** Green running, gray stopped, blue pulsing while changing, red failed. */
+/** Green with a pulse while running, gray stopped, Trinity red while changing, red failed. */
 export function InstanceStatusBadge({ status }: { status: InstanceStatus }) {
   const isChanging = CHANGING_STATUSES.includes(status)
   return (
     <Badge
       variant="secondary"
-      className={cn(STATUS_COLORS[status], isChanging && "bg-sky-500/15 text-sky-700 dark:text-sky-400")}
+      className={cn(STATUS_COLORS[status], isChanging && "bg-primary/12 text-primary")}
     >
       <span
         aria-hidden
-        className={cn("size-1.5 rounded-full bg-current", isChanging && "animate-pulse")}
+        className={cn("size-1.5 rounded-full bg-current", status === "running" && "animate-running-pulse", isChanging && "animate-pulse")}
       />
       {STATUS_LABELS[status]}
     </Badge>

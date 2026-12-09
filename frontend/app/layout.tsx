@@ -3,9 +3,11 @@ import { Geist_Mono, Inter } from "next/font/google"
 
 import "./globals.css"
 import { AppProviders } from "@/components/layout/app-providers"
+import { BackgroundLights } from "@/components/layout/background-lights"
 import { cn } from "@/lib/utils"
 
-const inter = Inter({ subsets: ["latin"], variable: "--font-sans" })
+// Used where the Mac's own font (SF Pro) is not there, see --font-sans in globals.css.
+const inter = Inter({ subsets: ["latin"], variable: "--font-inter" })
 
 const fontMono = Geist_Mono({
   subsets: ["latin"],
@@ -28,7 +30,9 @@ export default function RootLayout({
       suppressHydrationWarning
       className={cn("antialiased", fontMono.variable, "font-sans", inter.variable)}
     >
-      <body>
+      {/* isolate: the lights sit behind every page but above the page colour. */}
+      <body className="isolate">
+        <BackgroundLights />
         <AppProviders>{children}</AppProviders>
       </body>
     </html>

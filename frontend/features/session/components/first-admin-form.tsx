@@ -6,6 +6,7 @@ import { CircleCheckIcon, LinkIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { TrinityDots } from "@/components/layout/trinity-logo"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -82,7 +83,10 @@ export function FirstAdminForm({ setupCode }: { setupCode: string }) {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader className="text-center">
-        <CardTitle className="text-xl">Set up Trinity</CardTitle>
+        <div className="mx-auto mb-3">
+          <TrinityDots size="large" />
+        </div>
+        <CardTitle className="text-2xl font-bold tracking-[-0.025em]">Set up Trinity</CardTitle>
         <CardDescription>
           Create the first admin account. You can then approve everyone else from the portal.
         </CardDescription>

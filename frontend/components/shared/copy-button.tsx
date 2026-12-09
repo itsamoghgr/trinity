@@ -71,8 +71,10 @@ export function CopyButton({ text, label }: CopyButtonProps) {
           size="icon-sm"
           onClick={copyToClipboard}
           aria-label={`Copy ${label}`}
+          className={wasCopied ? "bg-running/12 text-running hover:bg-running/12 hover:text-running" : undefined}
         >
-          {wasCopied ? <CheckIcon /> : <CopyIcon />}
+          {/* The tick pops in, so it is clear the click worked. */}
+          {wasCopied ? <CheckIcon className="animate-pop" /> : <CopyIcon />}
         </Button>
       </TooltipTrigger>
       <TooltipContent>{wasCopied ? "Copied" : `Copy ${label}`}</TooltipContent>

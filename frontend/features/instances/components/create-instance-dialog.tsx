@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation"
 import { PlusIcon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
+import { LoadingSpinner } from "@/components/shared/loading-spinner"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -227,8 +228,20 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
         <Button type="button" variant="outline" onClick={onDone}>
           Cancel
         </Button>
-        <Button type="submit" disabled={!canCreate}>
-          {createInstance.isPending ? "Creating…" : "Create instance"}
+        {/* While it is being sent, the button turns dark so the red spinner shows on it. */}
+        <Button
+          type="submit"
+          disabled={!canCreate}
+          aria-busy={createInstance.isPending}
+          className={createInstance.isPending ? "bg-foreground text-background disabled:opacity-100" : undefined}
+        >
+          {createInstance.isPending ? (
+            <>
+              <LoadingSpinner /> Creating…
+            </>
+          ) : (
+            "Create instance"
+          )}
         </Button>
       </DialogFooter>
     </form>

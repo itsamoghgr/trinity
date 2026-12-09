@@ -98,13 +98,13 @@ function ChangingInstanceProgress({ instance, isFullWidth }: Required<InstancePr
         <Progress
           value={instance.download_percent ?? 0}
           aria-label={`Downloading the base image: ${instance.download_percent}%`}
-          className="h-1.5 [&>[data-slot=progress-indicator]]:bg-sky-500"
+          className="h-1.5 bg-primary/15 [&>[data-slot=progress-indicator]]:sheen"
         />
       ) : (
         <div
           role="progressbar"
           aria-label={`${stepLabel}, still working`}
-          className="h-1.5 w-full animate-pulse rounded-full bg-sky-500/40"
+          className="h-1.5 w-full rounded-full bg-primary/40 sheen"
         />
       )}
       {isCreating && instance.creation_step === "getting_image" ? (

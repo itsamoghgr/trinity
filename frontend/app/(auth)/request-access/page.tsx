@@ -6,7 +6,7 @@ export const metadata: Metadata = { title: "Request access" }
 
 export default function RequestAccessPage() {
   return (
-    <main className="flex min-h-svh items-center justify-center bg-muted/30 p-6">
+    <main className="flex min-h-svh animate-settle items-center justify-center p-6">
       <RequestAccessForm />
     </main>
   )

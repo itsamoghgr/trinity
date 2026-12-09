@@ -33,6 +33,8 @@ import { useMyProfile } from "@/features/profile/profile-hooks"
 import type { PermissionKey } from "@/features/profile/profile-types"
 import { UserMenu } from "@/features/session/components/user-menu"
 
+import { TrinityDots, TrinityWordmark } from "./trinity-logo"
+
 type NavigationItem = { title: string; href: string; icon: LucideIcon; badgeCount?: number }
 type AdminNavigationItem = NavigationItem & { permissionKey: PermissionKey }
 
@@ -84,19 +86,16 @@ export function AppSidebar() {
   )
 
   return (
-    <Sidebar collapsible="icon">
+    <Sidebar variant="floating" collapsible="icon">
       <SidebarHeader>
         <SidebarMenu>
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
-              <Link href="/">
-                {/* Spaced out with CSS, so screen readers still read the word "Trinity". */}
-                <span className="flex-1 pl-[0.35em] text-center font-semibold tracking-[0.35em] text-sidebar-primary uppercase group-data-[collapsible=icon]:hidden">
-                  Trinity
-                </span>
-                {/* When the sidebar is folded to icons, only the first letter fits. */}
-                <span aria-hidden className="hidden w-full text-center font-semibold text-sidebar-primary group-data-[collapsible=icon]:block">
-                  T
+              <Link href="/" aria-label="Trinity home">
+                <TrinityWordmark className="flex-1 text-center text-[15px] group-data-[collapsible=icon]:hidden" />
+                {/* When the side bar is folded to icons, the three dots stand for the name. */}
+                <span className="hidden w-full justify-center group-data-[collapsible=icon]:flex">
+                  <TrinityDots />
                 </span>
               </Link>
             </SidebarMenuButton>

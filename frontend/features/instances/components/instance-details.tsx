@@ -143,7 +143,7 @@ function InstanceHeader({ instance }: { instance: Instance }) {
       <div className="flex flex-wrap items-start gap-4">
         <div className="flex min-w-0 flex-1 flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-3">
-            <h1 className="font-mono text-xl font-semibold break-all">{instance.name}</h1>
+            <h1 className="text-[34px] leading-tight font-bold tracking-[-0.025em] break-all">{instance.name}</h1>
             <InstanceStatusBadge status={instance.status} />
           </div>
           <p className="text-sm text-muted-foreground">

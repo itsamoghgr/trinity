@@ -6,6 +6,7 @@ import { LinkIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { Button } from "@/components/ui/button"
+import { TrinityDots } from "@/components/layout/trinity-logo"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -48,7 +49,7 @@ export function SetPasswordForm() {
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-muted">
             <LinkIcon className="size-6 text-muted-foreground" />
           </div>
-          <CardTitle className="text-xl">This link no longer works</CardTitle>
+          <CardTitle className="text-2xl font-bold tracking-[-0.025em]">This link no longer works</CardTitle>
           <CardDescription>
             Links can be used once and expire after a while. Ask an admin to send you a new one.
           </CardDescription>
@@ -65,6 +66,9 @@ export function SetPasswordForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader className="text-center">
+        <div className="mx-auto mb-3">
+          <TrinityDots size="large" />
+        </div>
         <CardTitle className="text-xl">Choose your password</CardTitle>
         <CardDescription>For {session.email}. Use at least {MINIMUM_PASSWORD_LENGTH} characters.</CardDescription>
       </CardHeader>

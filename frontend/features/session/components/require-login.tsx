@@ -2,8 +2,9 @@
 
 import { useEffect } from "react"
 import { usePathname, useRouter } from "next/navigation"
-import { Loader2Icon, LockIcon } from "lucide-react"
+import { LockIcon } from "lucide-react"
 
+import { LoadingSpinner } from "@/components/shared/loading-spinner"
 import { Button } from "@/components/ui/button"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { useMyProfile } from "@/features/profile/profile-hooks"
@@ -61,7 +62,7 @@ export function RequireLogin({ children }: { children: React.ReactNode }) {
   if (session.status !== "signed-in" || !profile.data) {
     return (
       <div className="flex min-h-svh items-center justify-center" aria-live="polite">
-        <Loader2Icon className="size-6 animate-spin text-muted-foreground" aria-label="Loading" />
+        <LoadingSpinner size="large" label="Loading" />
       </div>
     )
   }

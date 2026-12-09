@@ -5,6 +5,7 @@ import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 
 import { Button } from "@/components/ui/button"
+import { TrinityDots } from "@/components/layout/trinity-logo"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -54,7 +55,10 @@ export function LoginForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader className="text-center">
-        <CardTitle className="text-xl">{step === "password" ? "Log in to Trinity" : "Two-factor authentication"}</CardTitle>
+        <div className="mx-auto mb-3">
+          <TrinityDots size="large" />
+        </div>
+        <CardTitle className="text-2xl font-bold tracking-[-0.025em]">{step === "password" ? "Log in to Trinity" : "Two-factor authentication"}</CardTitle>
         <CardDescription>
           {step === "password" ? "Your team's private cloud on the office Mac Studios." : "One more step to keep your account safe."}
         </CardDescription>

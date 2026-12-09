@@ -5,6 +5,7 @@ import Link from "next/link"
 import { MailCheckIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { TrinityDots } from "@/components/layout/trinity-logo"
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -36,7 +37,7 @@ export function RequestAccessForm() {
           <div className="mx-auto flex size-12 items-center justify-center rounded-full bg-muted">
             <MailCheckIcon className="size-6 text-muted-foreground" />
           </div>
-          <CardTitle className="text-xl">Request sent</CardTitle>
+          <CardTitle className="text-2xl font-bold tracking-[-0.025em]">Request sent</CardTitle>
           <CardDescription>
             An admin will look at it. When it is approved, they send you a link to choose your password.
           </CardDescription>
@@ -53,6 +54,9 @@ export function RequestAccessForm() {
   return (
     <Card className="w-full max-w-sm">
       <CardHeader className="text-center">
+        <div className="mx-auto mb-3">
+          <TrinityDots size="large" />
+        </div>
         <CardTitle className="text-xl">Request access</CardTitle>
         <CardDescription>Ask for a Trinity account. An admin approves it.</CardDescription>
       </CardHeader>

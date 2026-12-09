@@ -18,7 +18,7 @@ export function Greeting() {
 
   return (
     <div className="flex flex-col gap-1">
-      <h1 className="font-heading text-2xl font-semibold tracking-tight" suppressHydrationWarning>
+      <h1 className="font-heading text-[34px] leading-tight font-bold tracking-[-0.025em]" suppressHydrationWarning>
         {greetingForTimeOfDay(new Date().getHours())}
         {firstName ? `, ${firstName}` : ""}
       </h1>
