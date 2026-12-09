@@ -92,11 +92,7 @@ class NodeService:
     async def record_heartbeat(
         self, node_id: uuid.UUID, agent_token: str | None, report: HeartbeatRequest
     ) -> NodeResponse:
-        node = await self.node_repository.get_node_by_id(node_id)
-        # Same answer for "no such node" and "wrong token", so nothing is given away.
-        if node is None or agent_token is None or not secrets.compare_digest(node.agent_token, agent_token):
-            raise AuthenticationError("Unknown node or wrong agent token.")
-
+        node = await self._get_node_with_agent_token(node_id, agent_token)
         node.total_cpu_cores = report.total_cpu_cores
         node.total_memory_in_gigabytes = report.total_memory_in_gigabytes
         node.total_disk_in_gigabytes = report.total_disk_in_gigabytes
@@ -105,6 +101,10 @@ class NodeService:
         if node.status != NodeStatus.MAINTENANCE:
             node.status = NodeStatus.ONLINE.value
         return self._to_response(await self.node_repository.save_node(node))
+
+    async def authenticate_agent(self, node_id: uuid.UUID, agent_token: str | None) -> NodeResponse:
+        """For requests a Mac makes with its agent token instead of a user login."""
+        return self._to_response(await self._get_node_with_agent_token(node_id, agent_token))
 
     async def mark_silent_nodes_offline(self) -> list[str]:
         """Scheduled job: Macs marked online that stopped sending heartbeats become offline. Returns their names.
@@ -210,6 +210,13 @@ class NodeService:
             and self._free_memory_in_gigabytes(node) >= size.memory_in_gigabytes
             and self._free_disk_in_gigabytes(node) >= size.disk_in_gigabytes
         )
+
+    async def _get_node_with_agent_token(self, node_id: uuid.UUID, agent_token: str | None) -> Node:
+        node = await self.node_repository.get_node_by_id(node_id)
+        # Same answer for "no such node" and "wrong token", so nothing is given away.
+        if node is None or agent_token is None or not secrets.compare_digest(node.agent_token, agent_token):
+            raise AuthenticationError("Unknown node or wrong agent token.")
+        return node
 
     async def _get_node_or_raise(self, node_id: uuid.UUID) -> Node:
         node = await self.node_repository.get_node_by_id(node_id)

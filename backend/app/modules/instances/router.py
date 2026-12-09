@@ -4,10 +4,12 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
+from fastapi.responses import PlainTextResponse
 
 from app.modules.instances.dependencies import get_instance_service
 from app.modules.instances.schemas import InstanceCreateRequest, InstanceImageResponse, InstanceResponse
 from app.modules.instances.service import InstanceService
+from app.modules.nodes.dependencies import get_agent_token
 from app.modules.roles.schemas import PermissionKey
 from app.modules.users.dependencies import CurrentUser, require_permission
 from app.modules.users.schemas import AuthenticatedUser
@@ -16,6 +18,19 @@ router = APIRouter(prefix="/api", tags=["instances"])
 
 InstanceServiceDependency = Annotated[InstanceService, Depends(get_instance_service)]
 InstanceCreator = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.INSTANCES_CREATE))]
+
+
+@router.get("/instances/ssh-jump-keys", response_class=PlainTextResponse)
+async def get_ssh_jump_authorized_keys(
+    node_id: uuid.UUID,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    instance_service: InstanceServiceDependency,
+):
+    """Called by sshd on a Mac (AuthorizedKeysCommand), with that Mac's agent token instead of a user login.
+
+    Returns an authorized_keys file for the Mac's trinity-jump account.
+    """
+    return await instance_service.build_ssh_jump_authorized_keys(node_id, agent_token)
 
 
 @router.get("/instance-images", response_model=list[InstanceImageResponse])

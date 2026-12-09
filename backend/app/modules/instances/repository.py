@@ -49,6 +49,14 @@ class InstanceRepository:
             query = query.where(Instance.owner_user_id == owner_user_id)
         return list(await self.database_session.scalars(query))
 
+    async def list_instances_on_node(self, node_id: uuid.UUID, status: str) -> list[Instance]:
+        query = (
+            select(Instance)
+            .where(Instance.node_id == node_id, Instance.status == status, Instance.deleted_at.is_(None))
+            .order_by(Instance.created_at)
+        )
+        return list(await self.database_session.scalars(query))
+
     async def get_instance_by_id(self, instance_id: uuid.UUID) -> Instance | None:
         return await self.database_session.get(Instance, instance_id)
 

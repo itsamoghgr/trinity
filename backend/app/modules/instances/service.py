@@ -95,6 +95,31 @@ class InstanceService:
         instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=False)
         return await self._to_response_with_lookups(instance)
 
+    async def build_ssh_jump_authorized_keys(self, node_id: uuid.UUID, agent_token: str | None) -> str:
+        """The authorized_keys lines for the trinity-jump account on one Mac, asked for by that Mac's sshd.
+
+        Each owner of a running instance on this Mac gets one line per SSH key. The line only allows
+        forwarding to port 22 of that person's own instances, nothing else: no shell, no other address.
+        People who are disabled get no lines, so they are locked out at their next connection.
+        """
+        await self.node_service.authenticate_agent(node_id, agent_token)
+        disabled_user_ids = await self.user_service.list_disabled_user_ids()
+
+        ip_addresses_by_owner: dict[uuid.UUID, list[str]] = {}
+        for instance in await self.instance_repository.list_instances_on_node(node_id, InstanceStatus.RUNNING.value):
+            if instance.ip_address is None or instance.owner_user_id in disabled_user_ids:
+                continue
+            ip_addresses_by_owner.setdefault(instance.owner_user_id, []).append(str(instance.ip_address))
+
+        lines = []
+        for owner_user_id, ip_addresses in ip_addresses_by_owner.items():
+            key_options = ",".join(
+                ["restrict", "port-forwarding"] + [f'permitopen="{ip_address}:22"' for ip_address in ip_addresses]
+            )
+            for public_key in await self.ssh_key_service.get_public_keys_of_user(owner_user_id):
+                lines.append(f"{key_options} {public_key}")
+        return "".join(line + "\n" for line in lines)
+
     # ── Actions from the portal ──────────────────────────────────────────────
 
     async def create_instance(

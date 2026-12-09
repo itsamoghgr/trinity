@@ -5,6 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 from app.modules.instances.models import Instance
 from app.modules.nodes.models import Node
+from app.modules.users.models import UserStatus
 from tests.conftest import FAKE_VIRTUAL_MACHINE_IP_ADDRESS, authorization_headers
 
 INSTANCES_URL = "/api/instances"
@@ -376,3 +377,68 @@ async def test_heartbeat_keeps_a_mac_in_maintenance(client, make_node, database_
     refreshed_node = await database_session.get(Node, node.id)
     await database_session.refresh(refreshed_node)
     assert refreshed_node.status == "maintenance"
+
+
+# ── Keys for the trinity-jump account on a Mac (sshd asks for them at each login) ─
+
+
+async def get_jump_keys(client, node, agent_token: str | None = None):
+    return await client.get(
+        f"{INSTANCES_URL}/ssh-jump-keys?node_id={node.id}",
+        headers={"Authorization": f"Bearer {agent_token or node.agent_token}"},
+    )
+
+
+async def test_jump_keys_only_open_the_owners_own_vms(
+    client, employee, make_user, add_ssh_key, make_node, make_instance, database_session
+):
+    node = await make_node()
+    await add_ssh_key(employee)
+    await make_instance(employee, node)
+    colleague_without_instances = await make_user()
+    await add_ssh_key(colleague_without_instances)
+
+    response = await get_jump_keys(client, node)
+
+    assert response.status_code == 200
+    lines = response.text.splitlines()
+    assert len(lines) == 1
+    assert lines[0].startswith(
+        f'restrict,port-forwarding,permitopen="{FAKE_VIRTUAL_MACHINE_IP_ADDRESS}:22" ssh-ed25519 '
+    )
+
+
+async def test_jump_keys_leave_out_stopped_instances_and_other_macs(
+    client, employee, add_ssh_key, make_node, make_instance
+):
+    this_mac = await make_node("mac-studio-1")
+    other_mac = await make_node("mac-studio-2")
+    await add_ssh_key(employee)
+    await make_instance(employee, this_mac, status="stopped")
+    await make_instance(employee, other_mac)
+
+    response = await get_jump_keys(client, this_mac)
+
+    assert response.text == ""
+
+
+async def test_jump_keys_lock_out_disabled_people(
+    client, make_user, add_ssh_key, make_node, make_instance
+):
+    node = await make_node()
+    person_who_left = await make_user(status=UserStatus.DISABLED)
+    await add_ssh_key(person_who_left)
+    await make_instance(person_who_left, node)
+
+    response = await get_jump_keys(client, node)
+
+    assert response.text == ""
+
+
+async def test_jump_keys_need_the_macs_own_agent_token(client, make_node):
+    node = await make_node("mac-studio-1")
+    other_node = await make_node("mac-studio-2")
+
+    response = await get_jump_keys(client, node, agent_token=other_node.agent_token)
+
+    assert response.status_code == 401
