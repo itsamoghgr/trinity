@@ -71,17 +71,20 @@ class InviteLinkResponse(BaseModel):
 
 
 class QuotaValues(BaseModel):
-    maximum_instances: int
-    maximum_cpu_cores: int
-    maximum_memory_in_gigabytes: int
-    maximum_disk_in_gigabytes: int
+    """Empty (null) means "no limit"."""
+
+    maximum_instances: int | None
+    maximum_cpu_cores: int | None
+    maximum_memory_in_gigabytes: int | None
+    maximum_disk_in_gigabytes: int | None
 
 
 class QuotaOverrideValues(BaseModel):
-    """Empty (null) means "use the role's default"."""
+    """has_no_limits switches every limit off for this person. Otherwise empty (null) means "use the role's default"."""
 
     model_config = ConfigDict(from_attributes=True)
 
+    has_no_limits: bool = False
     maximum_instances: NotNegativeNumber | None = None
     maximum_cpu_cores: NotNegativeNumber | None = None
     maximum_memory_in_gigabytes: NotNegativeNumber | None = None
@@ -89,6 +92,8 @@ class QuotaOverrideValues(BaseModel):
 
 
 class UserQuotaResponse(BaseModel):
+    """effective is what applies; role_defaults is all empty when the role has no limits."""
+
     effective: QuotaValues
     role_defaults: QuotaValues
     overrides: QuotaOverrideValues

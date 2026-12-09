@@ -29,14 +29,16 @@ export type InviteLink = {
   invite_link: string
 }
 
-/** Empty (null) means "use the role's default". */
+/** has_no_limits switches every limit off for this person. Otherwise empty (null) means "use the role's default". */
 export type QuotaOverrideValues = {
+  has_no_limits: boolean
   maximum_instances: number | null
   maximum_cpu_cores: number | null
   maximum_memory_in_gigabytes: number | null
   maximum_disk_in_gigabytes: number | null
 }
 
+/** effective is what applies; role_defaults is all empty (null) when the role has no limits. */
 export type UserQuota = {
   effective: QuotaValues
   role_defaults: QuotaValues

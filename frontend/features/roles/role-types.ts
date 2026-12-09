@@ -16,6 +16,8 @@ export type Permission = {
 export type RoleSettings = {
   name: string
   description: string
+  /** When true, people with this role have no limits unless they have their own; the numbers below are kept but not used. */
+  has_no_limits: boolean
   default_maximum_instances: number
   default_maximum_cpu_cores: number
   default_maximum_memory_in_gigabytes: number

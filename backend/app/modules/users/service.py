@@ -237,16 +237,33 @@ class UserService:
         overrides = (
             QuotaOverrideValues.model_validate(quota_override) if quota_override else QuotaOverrideValues()
         )
-        role_defaults = QuotaValues(
-            maximum_instances=role.default_maximum_instances,
-            maximum_cpu_cores=role.default_maximum_cpu_cores,
-            maximum_memory_in_gigabytes=role.default_maximum_memory_in_gigabytes,
-            maximum_disk_in_gigabytes=role.default_maximum_disk_in_gigabytes,
+        role_defaults = (
+            QuotaValues(
+                maximum_instances=None,
+                maximum_cpu_cores=None,
+                maximum_memory_in_gigabytes=None,
+                maximum_disk_in_gigabytes=None,
+            )
+            if role.has_no_limits
+            else QuotaValues(
+                maximum_instances=role.default_maximum_instances,
+                maximum_cpu_cores=role.default_maximum_cpu_cores,
+                maximum_memory_in_gigabytes=role.default_maximum_memory_in_gigabytes,
+                maximum_disk_in_gigabytes=role.default_maximum_disk_in_gigabytes,
+            )
         )
+        # The person's switch beats everything; then their own numbers; then the role (which may have no limits).
+        override_numbers = overrides.model_dump(exclude={"has_no_limits"})
         effective = QuotaValues(
             **{
-                field_name: override_value if override_value is not None else getattr(role_defaults, field_name)
-                for field_name, override_value in overrides.model_dump().items()
+                field_name: (
+                    None
+                    if overrides.has_no_limits
+                    else override_value
+                    if override_value is not None
+                    else getattr(role_defaults, field_name)
+                )
+                for field_name, override_value in override_numbers.items()
             }
         )
         return UserQuotaResponse(effective=effective, role_defaults=role_defaults, overrides=overrides)
@@ -256,9 +273,10 @@ class UserService:
     ) -> UserQuotaResponse:
         user = await self._get_user_or_raise(user_id)
         quota_override = await self.user_repository.get_quota_override(user.id) or UserQuotaOverride(
-            user_id=user.id
+            user_id=user.id, has_no_limits=False
         )
         overrides_before = QuotaOverrideValues.model_validate(quota_override).model_dump()
+        quota_override.has_no_limits = request.has_no_limits
         quota_override.maximum_instances = request.maximum_instances
         quota_override.maximum_cpu_cores = request.maximum_cpu_cores
         quota_override.maximum_memory_in_gigabytes = request.maximum_memory_in_gigabytes

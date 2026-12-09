@@ -25,6 +25,7 @@ import { RolePermissionChecklist } from "./role-permission-checklist"
 const NEW_ROLE_SETTINGS: RoleSettings = {
   name: "",
   description: "",
+  has_no_limits: false,
   default_maximum_instances: 3,
   default_maximum_cpu_cores: 8,
   default_maximum_memory_in_gigabytes: 16,
@@ -34,7 +35,7 @@ const NEW_ROLE_SETTINGS: RoleSettings = {
 }
 const NEW_ROLE_PERMISSION_KEYS: PermissionKey[] = ["instances.create"]
 
-type NumberField = Exclude<keyof RoleSettings, "name" | "description" | "instance_lifetime_in_days">
+type NumberField = Exclude<keyof RoleSettings, "name" | "description" | "has_no_limits" | "instance_lifetime_in_days">
 
 const QUOTA_FIELDS: { field: NumberField; label: string }[] = [
   { field: "default_maximum_instances", label: "Instances" },
@@ -69,6 +70,7 @@ function RoleForm({ role, onDone }: { role?: Role; onDone: () => void }) {
       ? {
           name: role.name,
           description: role.description,
+          has_no_limits: role.has_no_limits,
           default_maximum_instances: role.default_maximum_instances,
           default_maximum_cpu_cores: role.default_maximum_cpu_cores,
           default_maximum_memory_in_gigabytes: role.default_maximum_memory_in_gigabytes,
@@ -151,6 +153,21 @@ function RoleForm({ role, onDone }: { role?: Role; onDone: () => void }) {
 
       <fieldset className="flex flex-col gap-2">
         <legend className="mb-2 text-sm font-medium">Default limits per person</legend>
+        <div className="flex items-center gap-2">
+          <Checkbox
+            id="role-has-no-limits"
+            checked={settings.has_no_limits}
+            onCheckedChange={(isChecked) => setSettings({ ...settings, has_no_limits: isChecked === true })}
+          />
+          <Label htmlFor="role-has-no-limits" className="text-sm font-normal">
+            No limits
+          </Label>
+        </div>
+        <p className="text-xs text-muted-foreground">
+          {settings.has_no_limits
+            ? "People with this role can use as much as the Macs have free, unless they have their own limits."
+            : "The most each person with this role may use across all their instances."}
+        </p>
         <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
           {QUOTA_FIELDS.map(({ field, label }) => (
             <div key={field} className="flex flex-col gap-1.5">
@@ -162,6 +179,7 @@ function RoleForm({ role, onDone }: { role?: Role; onDone: () => void }) {
                 type="number"
                 min={0}
                 value={settings[field]}
+                disabled={settings.has_no_limits}
                 onChange={(event) => changeNumber(field, event.target.value)}
               />
             </div>

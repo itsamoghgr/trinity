@@ -56,6 +56,7 @@ class RoleService:
             name=request.name,
             description=request.description,
             is_system_role=False,
+            has_no_limits=request.has_no_limits,
             default_maximum_instances=request.default_maximum_instances,
             default_maximum_cpu_cores=request.default_maximum_cpu_cores,
             default_maximum_memory_in_gigabytes=request.default_maximum_memory_in_gigabytes,

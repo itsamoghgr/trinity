@@ -4,7 +4,7 @@ import uuid
 from datetime import datetime
 from enum import StrEnum
 
-from sqlalchemy import CheckConstraint, ForeignKey
+from sqlalchemy import CheckConstraint, ForeignKey, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, CreatedAndUpdatedAtColumns, CreatedAtColumn
@@ -39,7 +39,10 @@ class User(CreatedAndUpdatedAtColumns, Base):
 
 
 class UserQuotaOverride(CreatedAndUpdatedAtColumns, Base):
-    """Per-person limits. An empty column means "use the role's default"."""
+    """Per-person limits. An empty column means "use the role's default".
+
+    has_no_limits switches every limit off for this person, whatever the role or the columns say.
+    """
 
     __tablename__ = "user_quota_overrides"
     __table_args__ = (
@@ -50,6 +53,7 @@ class UserQuotaOverride(CreatedAndUpdatedAtColumns, Base):
     )
 
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True)
+    has_no_limits: Mapped[bool] = mapped_column(server_default=text("false"))
     maximum_instances: Mapped[int | None]
     maximum_cpu_cores: Mapped[int | None]
     maximum_memory_in_gigabytes: Mapped[int | None]

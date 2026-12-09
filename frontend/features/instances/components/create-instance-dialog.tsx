@@ -71,14 +71,19 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
 
   const imageId = chosenImageId ?? images[0]?.id
   const image = images.find((candidate) => candidate.id === imageId)
+  // Without a limit nothing is left over to count; the Macs' free capacity is checked when creating.
+  const leftOver = (maximum: number | null, used: number) => (maximum === null ? Infinity : maximum - used)
   const remaining: InstanceSize = usage
     ? {
-        cpu_cores: usage.maximum.cpu_cores - usage.used.cpu_cores,
-        memory_in_gigabytes: usage.maximum.memory_in_gigabytes - usage.used.memory_in_gigabytes,
-        disk_in_gigabytes: usage.maximum.disk_in_gigabytes - usage.used.disk_in_gigabytes,
+        cpu_cores: leftOver(usage.maximum.cpu_cores, usage.used.cpu_cores),
+        memory_in_gigabytes: leftOver(usage.maximum.memory_in_gigabytes, usage.used.memory_in_gigabytes),
+        disk_in_gigabytes: leftOver(usage.maximum.disk_in_gigabytes, usage.used.disk_in_gigabytes),
       }
     : size
-  const hasNoInstancesLeft = usage ? usage.used.instances >= usage.maximum.instances : false
+  const hasNoLimits = Object.values(remaining).every((amount) => amount === Infinity)
+  const maximumInstances = usage?.maximum.instances ?? null
+  const hasNoInstancesLeft = usage && maximumInstances !== null ? usage.used.instances >= maximumInstances : false
+  const describeLeftOver = (amount: number, unit: string) => (amount === Infinity ? `no limit ${unit}` : `${amount} ${unit}`)
   const hasNoSshKeys = sshKeys !== undefined && sshKeys.length === 0
   const isNameValid = INSTANCE_NAME_PATTERN.test(name)
   const canCreate =
@@ -156,10 +161,11 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
       <div className="flex flex-col gap-2">
         <div className="flex items-baseline justify-between gap-2">
           <Label>Size</Label>
-          {usage ? (
+          {usage && !hasNoLimits ? (
             <span className="text-xs text-muted-foreground">
-              Left: {remaining.cpu_cores} CPU · {remaining.memory_in_gigabytes} GB memory · {remaining.disk_in_gigabytes}{" "}
-              GB disk
+              Left: {describeLeftOver(remaining.cpu_cores, "CPU")} ·{" "}
+              {describeLeftOver(remaining.memory_in_gigabytes, "GB memory")} ·{" "}
+              {describeLeftOver(remaining.disk_in_gigabytes, "GB disk")}
             </span>
           ) : null}
         </div>
@@ -177,7 +183,7 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
 
       {hasNoInstancesLeft ? (
         <p role="alert" className="text-sm text-destructive">
-          You already have {usage?.maximum.instances} instances, your limit. Delete one or ask an admin for more.
+          You already have {maximumInstances} instances, your limit. Delete one or ask an admin for more.
         </p>
       ) : null}
       {createInstance.error ? (

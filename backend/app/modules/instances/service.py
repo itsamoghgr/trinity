@@ -388,7 +388,8 @@ class InstanceService:
             ("GB of disk", usage.disk_in_gigabytes + request.disk_in_gigabytes, quota.maximum_disk_in_gigabytes),
         ]
         for resource_name, total_after_creating, maximum in checks:
-            if total_after_creating > maximum:
+            # Empty means no limit; the Macs' free capacity still applies when placing the instance.
+            if maximum is not None and total_after_creating > maximum:
                 raise ConflictError(
                     f"This would bring you to {total_after_creating} {resource_name}; your limit is {maximum}. "
                     "Delete an instance, choose a smaller size, or ask an admin to raise your quota."

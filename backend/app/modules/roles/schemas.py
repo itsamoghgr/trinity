@@ -53,6 +53,7 @@ class RoleResponse(BaseModel):
     name: str
     description: str
     is_system_role: bool
+    has_no_limits: bool
     default_maximum_instances: int
     default_maximum_cpu_cores: int
     default_maximum_memory_in_gigabytes: int
@@ -67,6 +68,7 @@ class RoleResponse(BaseModel):
 class RoleCreateRequest(BaseModel):
     name: RoleName
     description: str = ""
+    has_no_limits: bool = False
     default_maximum_instances: NotNegativeNumber = 3
     default_maximum_cpu_cores: NotNegativeNumber = 8
     default_maximum_memory_in_gigabytes: NotNegativeNumber = 16
@@ -82,6 +84,7 @@ class RoleUpdateRequest(BaseModel):
 
     name: RoleName | None = None
     description: str | None = None
+    has_no_limits: bool | None = None
     default_maximum_instances: NotNegativeNumber | None = None
     default_maximum_cpu_cores: NotNegativeNumber | None = None
     default_maximum_memory_in_gigabytes: NotNegativeNumber | None = None

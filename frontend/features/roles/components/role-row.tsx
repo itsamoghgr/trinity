@@ -60,8 +60,14 @@ export function RoleRow({ role, userCount }: RoleRowProps) {
       <TableCell className="text-muted-foreground tabular-nums">{userCount ?? "—"}</TableCell>
       <TableCell className="text-muted-foreground tabular-nums">{permissionCount}</TableCell>
       <TableCell className={`${COLUMN_VISIBILITY.limits} text-muted-foreground tabular-nums`}>
-        {role.default_maximum_instances} instances · {role.default_maximum_cpu_cores} CPU ·{" "}
-        {role.default_maximum_memory_in_gigabytes} GB · {role.default_maximum_disk_in_gigabytes} GB
+        {role.has_no_limits ? (
+          "No limits"
+        ) : (
+          <>
+            {role.default_maximum_instances} instances · {role.default_maximum_cpu_cores} CPU ·{" "}
+            {role.default_maximum_memory_in_gigabytes} GB · {role.default_maximum_disk_in_gigabytes} GB
+          </>
+        )}
       </TableCell>
       <TableCell className={`${COLUMN_VISIBILITY.lifetime} text-muted-foreground`}>
         {role.instance_lifetime_in_days === null ? "Never expire" : `${role.instance_lifetime_in_days} days`}

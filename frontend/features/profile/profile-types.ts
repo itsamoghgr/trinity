@@ -31,11 +31,12 @@ export type MyProfile = {
   permission_keys: PermissionKey[]
 }
 
+/** Empty (null) means "no limit". */
 export type QuotaValues = {
-  maximum_instances: number
-  maximum_cpu_cores: number
-  maximum_memory_in_gigabytes: number
-  maximum_disk_in_gigabytes: number
+  maximum_instances: number | null
+  maximum_cpu_cores: number | null
+  maximum_memory_in_gigabytes: number | null
+  maximum_disk_in_gigabytes: number | null
 }
 
 export type MyQuota = {

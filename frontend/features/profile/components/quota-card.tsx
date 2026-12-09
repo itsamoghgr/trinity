@@ -13,11 +13,13 @@ export function QuotaCard() {
     return <Skeleton className="h-48 w-full rounded-xl" />
   }
 
+  const describeLimit = (maximum: number | null, unit = "") =>
+    maximum === null ? "No limit" : `${maximum}${unit ? ` ${unit}` : ""}`
   const limits = [
-    { label: "Instances", value: `${quota.effective.maximum_instances}` },
-    { label: "CPU cores", value: `${quota.effective.maximum_cpu_cores}` },
-    { label: "Memory", value: `${quota.effective.maximum_memory_in_gigabytes} GB` },
-    { label: "Disk", value: `${quota.effective.maximum_disk_in_gigabytes} GB` },
+    { label: "Instances", value: describeLimit(quota.effective.maximum_instances) },
+    { label: "CPU cores", value: describeLimit(quota.effective.maximum_cpu_cores) },
+    { label: "Memory", value: describeLimit(quota.effective.maximum_memory_in_gigabytes, "GB") },
+    { label: "Disk", value: describeLimit(quota.effective.maximum_disk_in_gigabytes, "GB") },
   ]
 
   return (

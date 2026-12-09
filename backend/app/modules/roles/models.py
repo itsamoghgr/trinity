@@ -39,6 +39,9 @@ class Role(CreatedAndUpdatedAtColumns, Base):
     # The admin and employee roles: created by the first migration, cannot be renamed or deleted.
     is_system_role: Mapped[bool] = mapped_column(server_default=text("false"))
 
+    # When true, people with this role have no limits, unless they have their own (see user_quota_overrides).
+    # The default_maximum_* numbers are then kept but not used.
+    has_no_limits: Mapped[bool] = mapped_column(server_default=text("false"))
     default_maximum_instances: Mapped[int]
     default_maximum_cpu_cores: Mapped[int]
     default_maximum_memory_in_gigabytes: Mapped[int]

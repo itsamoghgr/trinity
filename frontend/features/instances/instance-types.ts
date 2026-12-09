@@ -52,8 +52,13 @@ export type InstanceCreateRequest = InstanceSize & {
   image_id: string
 }
 
-/** What this person's instances use together, next to the most they may use. */
+/** What this person's instances use together, next to the most they may use. Empty (null) means no limit. */
 export type InstanceUsage = {
   used: { instances: number } & InstanceSize
-  maximum: { instances: number } & InstanceSize
+  maximum: {
+    instances: number | null
+    cpu_cores: number | null
+    memory_in_gigabytes: number | null
+    disk_in_gigabytes: number | null
+  }
 }
