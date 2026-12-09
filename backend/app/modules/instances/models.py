@@ -47,7 +47,8 @@ class Instance(CreatedAndUpdatedAtColumns, Base):
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
     name: Mapped[str]
     owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
-    node_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("nodes.id", ondelete="RESTRICT"), index=True)
+    # Empty once the Mac is removed (only possible after its instances were deleted).
+    node_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("nodes.id", ondelete="SET NULL"), index=True)
     image_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instance_images.id", ondelete="RESTRICT"))
 
     cpu_cores: Mapped[int]

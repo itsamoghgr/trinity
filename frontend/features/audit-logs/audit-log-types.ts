@@ -17,6 +17,7 @@ export type AuditAction =
   | "role.deleted"
   | "node.registered"
   | "node.updated"
+  | "node.removed"
   | "access_request.approved"
   | "access_request.rejected"
   | "instance.created"

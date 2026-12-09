@@ -10,6 +10,10 @@ export function registerNode(settings: NodeSettings): Promise<NodeRegistration> 
   return callBackend<NodeRegistration>("/api/nodes", { method: "POST", body: settings })
 }
 
+export function removeNode(nodeId: string): Promise<void> {
+  return callBackend<void>(`/api/nodes/${nodeId}`, { method: "DELETE" })
+}
+
 export function updateNode({ nodeId, changes }: { nodeId: string; changes: NodeUpdateRequest }): Promise<Node> {
   return callBackend<Node>(`/api/nodes/${nodeId}`, { method: "PATCH", body: changes })
 }

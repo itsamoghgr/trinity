@@ -22,6 +22,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "role.deleted": "deleted role",
   "node.registered": "added Mac",
   "node.updated": "changed Mac",
+  "node.removed": "removed Mac",
   "access_request.approved": "approved the access request of",
   "access_request.rejected": "rejected the access request of",
   "instance.created": "created instance",

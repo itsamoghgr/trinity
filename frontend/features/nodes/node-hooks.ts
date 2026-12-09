@@ -5,7 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useHasPermission } from "@/features/profile/profile-hooks"
 import { useSession } from "@/features/session/session-hooks"
 
-import { fetchNodes, registerNode, updateNode } from "./node-api"
+import { fetchNodes, registerNode, removeNode, updateNode } from "./node-api"
 import type { Node, NodeRegistration } from "./node-types"
 
 /** Node-agents send a heartbeat every 30 seconds, so refreshing as often keeps status and capacity current. */
@@ -46,6 +46,19 @@ export function useRegisterNode() {
   return useMutation({
     mutationFn: registerNode,
     onSuccess: (registration: NodeRegistration) => showUpdatedNode(registration.node),
+  })
+}
+
+export function useRemoveNode() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: removeNode,
+    onSuccess: (_nothing, removedNodeId) => {
+      queryClient.setQueryData<Node[]>(nodeQueryKeys.allNodes, (currentNodes = []) =>
+        currentNodes.filter((node) => node.id !== removedNodeId)
+      )
+      return queryClient.invalidateQueries({ queryKey: nodeQueryKeys.allNodes })
+    },
   })
 }
 

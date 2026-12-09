@@ -89,6 +89,24 @@ class NodeService:
             )
         return self._to_response(saved_node)
 
+    async def remove_node(self, node_id: uuid.UUID, actor: AuditActor) -> None:
+        """Removes a Mac from Trinity. Only an empty one: its instances must be deleted first.
+
+        Space given to instances is released when they are deleted, so any space still given out
+        means the Mac still holds instances. Deleted instances keep their history without the Mac.
+        """
+        node = await self._get_node_or_raise(node_id)
+        if node.allocated_cpu_cores or node.allocated_memory_in_gigabytes or node.allocated_disk_in_gigabytes:
+            raise ConflictError(
+                f"{node.name} still has instances on it. Delete them first, then remove the Mac. "
+                "To stop new instances landing on it meanwhile, put it in maintenance."
+            )
+        node_name = node.name
+        await self.node_repository.delete_node(node)
+        await self.audit_log_service.record(
+            actor, AuditAction.NODE_REMOVED, node_id, node_name, {"agent_url": node.agent_url}
+        )
+
     async def record_heartbeat(
         self, node_id: uuid.UUID, agent_token: str | None, report: HeartbeatRequest
     ) -> NodeResponse:

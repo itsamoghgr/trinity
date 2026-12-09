@@ -523,3 +523,70 @@ async def test_status_change_restarts_the_timer(
 
     changed_at = datetime.fromisoformat(response.json()["status_changed_at"])
     assert datetime.now(UTC) - changed_at < timedelta(minutes=1)
+
+
+# ── Removing a Mac ───────────────────────────────────────────────────────────
+
+
+async def test_an_empty_mac_can_be_removed(client, admin, make_node, database_session):
+    node = await make_node()
+    node_id = node.id
+
+    response = await client.delete(f"/api/nodes/{node_id}", headers=authorization_headers(admin))
+
+    assert response.status_code == 204
+    listed = await client.get("/api/nodes", headers=authorization_headers(admin))
+    assert listed.json() == []
+    audit = await client.get("/api/audit-logs?target_type=node", headers=authorization_headers(admin))
+    assert audit.json()["entries"][0]["action"] == "node.removed"
+
+
+async def test_a_mac_with_instances_cannot_be_removed(
+    client, admin, employee, add_ssh_key, make_node, ubuntu_image
+):
+    await add_ssh_key(employee)
+    node = await make_node()
+    await client.post(INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee))
+
+    response = await client.delete(f"/api/nodes/{node.id}", headers=authorization_headers(admin))
+
+    assert response.status_code == 409
+    assert "Delete them first" in response.json()["detail"]
+
+
+async def test_deleted_instances_do_not_block_removing_their_mac(
+    client, admin, employee, make_node, make_instance, database_session
+):
+    node = await make_node()
+    deleted_instance = await make_instance(employee, node, status="deleted")
+    deleted_instance.deleted_at = datetime.now(UTC)
+    await database_session.commit()
+
+    response = await client.delete(f"/api/nodes/{node.id}", headers=authorization_headers(admin))
+
+    assert response.status_code == 204
+    await database_session.refresh(deleted_instance)
+    assert deleted_instance.node_id is None
+
+
+async def test_employee_cannot_remove_a_mac(client, employee, make_node):
+    node = await make_node()
+
+    response = await client.delete(f"/api/nodes/{node.id}", headers=authorization_headers(employee))
+
+    assert response.status_code == 403
+
+
+async def test_a_removed_macs_agent_is_refused(client, admin, make_node):
+    node = await make_node()
+    agent_token = node.agent_token
+    node_id = node.id
+    await client.delete(f"/api/nodes/{node_id}", headers=authorization_headers(admin))
+
+    response = await client.post(
+        f"/api/nodes/{node_id}/heartbeat",
+        json={"total_cpu_cores": 24, "total_memory_in_gigabytes": 128, "total_disk_in_gigabytes": 1800, "agent_version": "0.1.0"},
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+
+    assert response.status_code == 401

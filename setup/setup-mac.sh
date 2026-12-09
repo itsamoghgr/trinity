@@ -20,7 +20,9 @@ log_folder="$trinity_home/logs"
 launch_agents_folder="$HOME/Library/LaunchAgents"
 
 core_virtual_machine_name="trinity-core"
-core_virtual_machine_image="ghcr.io/cirruslabs/ubuntu:24.04"
+# The base image of trinity-core and of instances (the "Ubuntu 24.04" image in the portal).
+ubuntu_image="ghcr.io/cirruslabs/ubuntu:24.04"
+core_virtual_machine_image="$ubuntu_image"
 core_virtual_machine_cpu_cores=4
 core_virtual_machine_memory_in_megabytes=8192
 core_virtual_machine_disk_in_gigabytes=80
@@ -233,7 +235,7 @@ set_up_core() {
 # ── node: the node-agent and the trinity-jump account ────────────────────────
 
 set_up_node() {
-    total_steps=5
+    total_steps=6
     step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
 
@@ -256,6 +258,10 @@ set_up_node() {
         401) fail "The portal does not accept this id and token. Copy them again from Admin › Macs." ;;
         *) fail "Could not reach the portal at $backend_url (answer: ${check_status:-none})." ;;
     esac
+
+    step "Downloading the Ubuntu image for instances (several GB the first time; Tart shows the progress)"
+    note "Done now, so the first person who creates an instance does not wait for it."
+    tart pull "$ubuntu_image"
 
     install_node_agent "$backend_url" "$node_id" "$agent_token"
     set_up_jump_account "$backend_url" "$node_id" "$agent_token"

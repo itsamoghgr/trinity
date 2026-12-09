@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { EllipsisIcon, PencilIcon, PlayIcon, WrenchIcon } from "lucide-react"
+import { EllipsisIcon, PencilIcon, PlayIcon, Trash2Icon, WrenchIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -10,12 +10,13 @@ import {
   DropdownMenu,
   DropdownMenuContent,
   DropdownMenuItem,
+  DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { TableCell, TableRow } from "@/components/ui/table"
 import { useHasPermission } from "@/features/profile/profile-hooks"
 
-import { useUpdateNode } from "../node-hooks"
+import { useRemoveNode, useUpdateNode } from "../node-hooks"
 import type { Node } from "../node-types"
 import { EditNodeDialog } from "./edit-node-dialog"
 import { NodeCapacity } from "./node-capacity"
@@ -52,9 +53,18 @@ export function NodeRow({ node }: { node: Node }) {
   const canManageNodes = useHasPermission("nodes.manage")
   const [isEditOpen, setIsEditOpen] = useState(false)
   const [isMaintenanceOpen, setIsMaintenanceOpen] = useState(false)
+  const [isRemoveOpen, setIsRemoveOpen] = useState(false)
   const updateNode = useUpdateNode()
+  const removeNode = useRemoveNode()
 
   const isInMaintenance = node.status === "maintenance"
+
+  function remove() {
+    removeNode.mutate(node.id, {
+      onSuccess: () => toast.success(`${node.name} was removed from Trinity.`),
+      onError: (error) => toast.error(error.message),
+    })
+  }
 
   function setMaintenance(shouldBeInMaintenance: boolean) {
     updateNode.mutate(
@@ -129,6 +139,14 @@ export function NodeRow({ node }: { node: Node }) {
                     <WrenchIcon /> Start maintenance
                   </DropdownMenuItem>
                 )}
+                <DropdownMenuSeparator />
+                <DropdownMenuItem
+                  variant="destructive"
+                  disabled={removeNode.isPending}
+                  onClick={() => setIsRemoveOpen(true)}
+                >
+                  <Trash2Icon /> Remove
+                </DropdownMenuItem>
               </DropdownMenuContent>
             </DropdownMenu>
             <EditNodeDialog node={node} open={isEditOpen} onOpenChange={setIsEditOpen} />
@@ -139,6 +157,15 @@ export function NodeRow({ node }: { node: Node }) {
               description="No new instances are placed on this Mac. Instances already on it keep running."
               confirmLabel="Start maintenance"
               onConfirm={() => setMaintenance(true)}
+            />
+            <ConfirmDialog
+              open={isRemoveOpen}
+              onOpenChange={setIsRemoveOpen}
+              title={`Remove ${node.name} from Trinity?`}
+              description="Only a Mac without instances can be removed. Its node-agent is refused from then on. To use this Mac again, add it again and run setup-mac.sh node with the new token."
+              confirmLabel="Remove Mac"
+              onConfirm={remove}
+              isDestructive
             />
           </>
         ) : null}

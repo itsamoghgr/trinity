@@ -49,6 +49,7 @@ class AuditAction(StrEnum):
 
     NODE_REGISTERED = "node.registered"
     NODE_UPDATED = "node.updated"
+    NODE_REMOVED = "node.removed"
 
     ACCESS_REQUEST_APPROVED = "access_request.approved"
     ACCESS_REQUEST_REJECTED = "access_request.rejected"

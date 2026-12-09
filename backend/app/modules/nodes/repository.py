@@ -50,6 +50,10 @@ class NodeRepository:
         await self._save_changes(conflict_message=f"A node named '{node.name}' already exists.")
         return node
 
+    async def delete_node(self, node: Node) -> None:
+        await self.database_session.delete(node)
+        await self.database_session.flush()
+
     async def _save_changes(self, conflict_message: str) -> None:
         try:
             await self.database_session.flush()
