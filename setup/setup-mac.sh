@@ -99,7 +99,12 @@ install_tools() {
 
     if ! command -v tart >/dev/null; then
         say "Installing Tart"
-        brew install cirruslabs/cli/tart
+        # Tart moved from Cirrus Labs to github.com/openai/tart. Homebrew installs only from sources you
+        # trust, so the script trusts exactly Tart and its network helper softnet, nothing else from there.
+        brew tap openai/tools
+        brew trust --formula openai/tools/tart
+        brew trust --formula openai/tools/softnet
+        brew install openai/tools/tart
     fi
     if ! command -v uv >/dev/null; then
         say "Installing uv (runs the node-agent with its own Python)"
