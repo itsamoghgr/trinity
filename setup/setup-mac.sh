@@ -124,16 +124,40 @@ install_tools() {
     mkdir -p "$log_folder" "$launch_agents_folder"
 }
 
-# Writes a launchd agent that starts at login and is restarted whenever it stops, then (re)starts it.
-# Arguments: label, working folder, log file, then the program and its arguments.
+# Whether launchd has the service loaded (running, or waiting to be started again).
+launch_agent_is_loaded() {
+    launchctl print "gui/$(id -u)/$1" >/dev/null 2>&1
+}
+
+# Stops a service and loads it again from its plist. Stopping is not instant (trinity-core shuts its VM
+# down first), and loading it while it is still stopping fails with "Bootstrap failed: 5: Input/output
+# error", so this waits until it is gone, and tries loading a few times.
+reload_launch_agent() {
+    local label="$1" plist_file="$2" attempt
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    wait_until "Waiting for $label to stop" 120 sh -c "! launchctl print gui/$(id -u)/$label" \
+        || fail "$label did not stop within 2 minutes. See: launchctl print gui/$(id -u)/$label"
+    for attempt in 1 2 3 4 5; do
+        launchctl bootstrap "gui/$(id -u)" "$plist_file" 2>/dev/null && return
+        sleep 3
+    done
+    launchctl bootstrap "gui/$(id -u)" "$plist_file" \
+        || fail "macOS would not start $label. Over ssh, make sure this user is also logged in at the Mac itself
+    (setup-mac-server.sh turns on automatic login), then run the script again."
+}
+
+# Writes a launchd agent that starts at login and is restarted whenever it stops, then makes sure it runs.
+# Arguments: label, working folder, log file, what to do when it already runs with the same settings
+# (keep: leave it running, such as the trinity-core VM; restart: its program changed, such as the
+# node-agent after an update), then the program and its arguments.
 install_launch_agent() {
-    local label="$1" working_folder="$2" log_file="$3"
-    shift 3
-    local plist_file="$launch_agents_folder/$label.plist" program_arguments=""
+    local label="$1" working_folder="$2" log_file="$3" when_unchanged="$4"
+    shift 4
+    local plist_file="$launch_agents_folder/$label.plist" program_arguments="" new_plist
     for argument in "$@"; do
         program_arguments+="        <string>$argument</string>"$'\n'
     done
-    cat > "$plist_file" <<EOF
+    new_plist="$(cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -161,8 +185,18 @@ $program_arguments    </array>
 </dict>
 </plist>
 EOF
-    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist_file"
+)"
+    if [ -f "$plist_file" ] && [ "$(cat "$plist_file")" = "$new_plist" ] && launch_agent_is_loaded "$label"; then
+        if [ "$when_unchanged" = "keep" ]; then
+            note "$label already runs with these settings; it keeps running."
+        else
+            launchctl kickstart -k "gui/$(id -u)/$label"
+            note "$label restarted."
+        fi
+        return
+    fi
+    printf '%s\n' "$new_plist" > "$plist_file"
+    reload_launch_agent "$label" "$plist_file"
 }
 
 # Newer models do not say "MacBook" in hw.model, so a laptop is recognised by its battery.
@@ -270,7 +304,7 @@ set_up_core() {
     fi
 
     step "Starting $core_virtual_machine_name, and again at every login"
-    install_launch_agent "com.trinity.core-vm" "$trinity_home" "$log_folder/core-vm.log" \
+    install_launch_agent "com.trinity.core-vm" "$trinity_home" "$log_folder/core-vm.log" keep \
         "$(command -v tart)" run "$core_virtual_machine_name" --no-graphics ${network_option:+"$network_option"}
 
     step "Waiting for Tart's guest agent inside the VM (tart exec)"
@@ -487,7 +521,7 @@ EOF
     allow_node_agent_through_firewall
 
     say "Starting the node-agent, and again at every login"
-    install_launch_agent "com.trinity.node-agent" "$node_agent_folder" "$log_folder/node-agent.log" \
+    install_launch_agent "com.trinity.node-agent" "$node_agent_folder" "$log_folder/node-agent.log" restart \
         "$node_agent_folder/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "$node_agent_port"
 
     if wait_until "Waiting for the node-agent to answer" 60 curl --fail --silent --output /dev/null \

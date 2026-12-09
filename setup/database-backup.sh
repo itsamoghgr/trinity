@@ -173,8 +173,19 @@ schedule_nightly_backup() {
 </dict>
 </plist>
 EOF
+    # Loading it again while macOS is still unloading the old one fails ("Bootstrap failed: 5"), so wait.
     launchctl bootout "gui/$(id -u)/$schedule_label" 2>/dev/null || true
-    launchctl bootstrap "gui/$(id -u)" "$plist_file"
+    local attempt
+    for attempt in 1 2 3 4 5 6 7 8 9 10; do
+        launchctl print "gui/$(id -u)/$schedule_label" >/dev/null 2>&1 || break
+        sleep 1
+    done
+    for attempt in 1 2 3 4 5; do
+        launchctl bootstrap "gui/$(id -u)" "$plist_file" 2>/dev/null && break
+        sleep 2
+    done
+    launchctl print "gui/$(id -u)/$schedule_label" >/dev/null 2>&1 \
+        || fail "macOS would not load the nightly backup. Run this at the Mac itself (not over ssh) and try again."
     note "A backup is made every night at 03:00 (log: $log_folder/database-backup.log)."
 }
 
