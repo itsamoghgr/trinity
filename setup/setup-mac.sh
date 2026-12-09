@@ -186,12 +186,26 @@ get_ubuntu_image() {
 
 # ── core: the trinity-core VM with the central services ──────────────────────
 
-# Sets core_ip_address when Tart knows the VM's address. A bridged VM gets its address from the
-# office network, so Tart finds it with ARP; older Tart versions without --resolver try their default.
+# Sets core_ip_address to the address the VM itself reports (asked through tart exec). Not "tart ip":
+# it looks the VM's hardware address up in this Mac's ARP table, which can still hold the address of
+# an older VM cloned from the same image, so it may give an address the VM does not have.
 find_core_ip_address() {
-    core_ip_address="$(tart ip "$core_virtual_machine_name" --resolver arp 2>/dev/null \
-        || tart ip "$core_virtual_machine_name" 2>/dev/null)"
+    core_ip_address="$(tart exec "$core_virtual_machine_name" sh -c \
+        "ip -4 -o address show scope global | awk '{ print \$4 }' | cut -d/ -f1 | head -n 1" 2>/dev/null)"
     [ -n "$core_ip_address" ]
+}
+
+fail_without_network() {
+    if [ "$network_interface" = "nat" ]; then
+        fail "$core_virtual_machine_name has no working network. Check this Mac's internet connection (and VPN), then run the script again."
+    fi
+    fail "$core_virtual_machine_name has no working network on $network_interface. Bridging over Wi-Fi often fails:
+    on the Mac Studio use its Ethernet port; on a laptop, run the script again and type nat."
+}
+
+# Whether trinity-core can download (Docker and the images come from the internet).
+core_can_reach_internet() {
+    tart exec "$core_virtual_machine_name" getent hosts ports.ubuntu.com
 }
 
 set_up_core() {
@@ -227,23 +241,24 @@ set_up_core() {
     install_launch_agent "com.trinity.core-vm" "$trinity_home" "$log_folder/core-vm.log" \
         "$(command -v tart)" run "$core_virtual_machine_name" --no-graphics ${network_option:+"$network_option"}
 
-    step "Waiting for $core_virtual_machine_name to get an address on the office network"
-    core_ip_address=""
-    wait_until "Waiting for an address" 300 find_core_ip_address \
-        || fail "No address after 5 minutes. Check $log_folder/core-vm.log and the network interface name."
-    note "Address: $core_ip_address  (ask IT to reserve this address for it, so it never changes)"
-
     step "Waiting for Tart's guest agent inside the VM (tart exec)"
-    wait_until "Waiting for the guest agent" 120 tart exec "$core_virtual_machine_name" true \
+    wait_until "Waiting for the guest agent" 180 tart exec "$core_virtual_machine_name" true \
         || fail "tart exec does not work in $core_virtual_machine_name, so the setup cannot continue."
+
+    step "Waiting for $core_virtual_machine_name to get an address and reach the internet"
+    core_ip_address=""
+    wait_until "Waiting for an address" 180 find_core_ip_address || fail_without_network
+    note "Address: $core_ip_address"
+    [ "$network_interface" = "nat" ] || note "Ask IT to reserve this address for trinity-core, so it never changes."
+    wait_until "Checking the internet connection" 60 core_can_reach_internet || fail_without_network
 
     step "Copying Trinity into the VM (/opt/trinity)"
     # COPYFILE_DISABLE: no macOS ._ files in the copy. deploy/.env is never copied: the VM keeps its own.
-    COPYFILE_DISABLE=1 tar -C "$trinity_folder" -czf - \
+    COPYFILE_DISABLE=1 tar --no-xattrs --no-mac-metadata -C "$trinity_folder" -czf - \
         --exclude node_modules --exclude .next --exclude .venv --exclude __pycache__ \
         --exclude .pytest_cache --exclude .env \
         backend frontend deploy db setup \
-        | tart exec -i "$core_virtual_machine_name" sudo bash -c 'mkdir -p /opt/trinity && tar -xzf - -C /opt/trinity'
+        | tart exec -i "$core_virtual_machine_name" sudo bash -c 'mkdir -p /opt/trinity && tar --warning=no-unknown-keyword -xzf - -C /opt/trinity'
 
     step "Installing the services inside the VM (it shows its own steps)"
     tart exec "$core_virtual_machine_name" sudo bash /opt/trinity/setup/setup-core-services.sh \
