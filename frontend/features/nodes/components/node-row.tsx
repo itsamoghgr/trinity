@@ -1,0 +1,148 @@
+"use client"
+
+import { useState } from "react"
+import { EllipsisIcon, PencilIcon, PlayIcon, WrenchIcon } from "lucide-react"
+import { toast } from "sonner"
+
+import { ConfirmDialog } from "@/components/shared/confirm-dialog"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { TableCell, TableRow } from "@/components/ui/table"
+import { useHasPermission } from "@/features/profile/profile-hooks"
+
+import { useUpdateNode } from "../node-hooks"
+import type { Node } from "../node-types"
+import { EditNodeDialog } from "./edit-node-dialog"
+import { NodeCapacity } from "./node-capacity"
+import { NodeStatusBadge } from "./node-status-badge"
+
+/** Which columns hide on narrow screens. The table header uses the same classes. */
+export const COLUMN_VISIBILITY = {
+  capacity: "hidden md:table-cell",
+  heartbeat: "hidden lg:table-cell",
+}
+
+const SECONDS_IN = { minute: 60, hour: 60 * 60, day: 24 * 60 * 60 }
+
+/** "12 seconds ago", "3 hours ago", or "Never" for a Mac that has not reported yet. */
+function describeHeartbeat(lastHeartbeatAt: string | null): string {
+  if (lastHeartbeatAt === null) {
+    return "Never"
+  }
+  const secondsAgo = Math.round((Date.now() - new Date(lastHeartbeatAt).getTime()) / 1000)
+  const format = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" })
+  if (secondsAgo < SECONDS_IN.minute) {
+    return format.format(-secondsAgo, "second")
+  }
+  if (secondsAgo < SECONDS_IN.hour) {
+    return format.format(-Math.round(secondsAgo / SECONDS_IN.minute), "minute")
+  }
+  if (secondsAgo < SECONDS_IN.day) {
+    return format.format(-Math.round(secondsAgo / SECONDS_IN.hour), "hour")
+  }
+  return format.format(-Math.round(secondsAgo / SECONDS_IN.day), "day")
+}
+
+export function NodeRow({ node }: { node: Node }) {
+  const canManageNodes = useHasPermission("nodes.manage")
+  const [isEditOpen, setIsEditOpen] = useState(false)
+  const [isMaintenanceOpen, setIsMaintenanceOpen] = useState(false)
+  const updateNode = useUpdateNode()
+
+  const isInMaintenance = node.status === "maintenance"
+
+  function setMaintenance(shouldBeInMaintenance: boolean) {
+    updateNode.mutate(
+      { nodeId: node.id, changes: { status: shouldBeInMaintenance ? "maintenance" : "online" } },
+      {
+        onSuccess: () =>
+          toast.success(
+            shouldBeInMaintenance
+              ? `${node.name} is in maintenance. No new instances are placed on it.`
+              : `${node.name} takes new instances again.`
+          ),
+        onError: (error) => toast.error(error.message),
+      }
+    )
+  }
+
+  return (
+    <TableRow>
+      <TableCell className="pl-4">
+        <span className="font-mono font-medium">{node.name}</span>
+        <span className="block text-xs text-muted-foreground">{node.public_address}</span>
+      </TableCell>
+      <TableCell>
+        <NodeStatusBadge status={node.status} />
+      </TableCell>
+      <TableCell className={COLUMN_VISIBILITY.capacity}>
+        <NodeCapacity
+          label="CPU cores"
+          allocated={node.allocated_cpu_cores}
+          usable={node.total_cpu_cores - node.reserved_cpu_cores}
+        />
+      </TableCell>
+      <TableCell className={COLUMN_VISIBILITY.capacity}>
+        <NodeCapacity
+          label="Memory"
+          allocated={node.allocated_memory_in_gigabytes}
+          usable={node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes}
+          unit="GB"
+        />
+      </TableCell>
+      <TableCell className={COLUMN_VISIBILITY.capacity}>
+        <NodeCapacity
+          label="Disk"
+          allocated={node.allocated_disk_in_gigabytes}
+          usable={node.total_disk_in_gigabytes - node.reserved_disk_in_gigabytes}
+          unit="GB"
+        />
+      </TableCell>
+      <TableCell className={`${COLUMN_VISIBILITY.heartbeat} text-muted-foreground`}>
+        {describeHeartbeat(node.last_heartbeat_at)}
+        {node.agent_version ? <span className="block text-xs">Agent {node.agent_version}</span> : null}
+      </TableCell>
+      <TableCell className="w-10 pr-4 text-right">
+        {canManageNodes ? (
+          <>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${node.name}`}>
+                  <EllipsisIcon />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem onClick={() => setIsEditOpen(true)}>
+                  <PencilIcon /> Edit
+                </DropdownMenuItem>
+                {isInMaintenance ? (
+                  <DropdownMenuItem disabled={updateNode.isPending} onClick={() => setMaintenance(false)}>
+                    <PlayIcon /> End maintenance
+                  </DropdownMenuItem>
+                ) : (
+                  <DropdownMenuItem disabled={updateNode.isPending} onClick={() => setIsMaintenanceOpen(true)}>
+                    <WrenchIcon /> Start maintenance
+                  </DropdownMenuItem>
+                )}
+              </DropdownMenuContent>
+            </DropdownMenu>
+            <EditNodeDialog node={node} open={isEditOpen} onOpenChange={setIsEditOpen} />
+            <ConfirmDialog
+              open={isMaintenanceOpen}
+              onOpenChange={setIsMaintenanceOpen}
+              title={`Put ${node.name} in maintenance?`}
+              description="No new instances are placed on this Mac. Instances already on it keep running."
+              confirmLabel="Start maintenance"
+              onConfirm={() => setMaintenance(true)}
+            />
+          </>
+        ) : null}
+      </TableCell>
+    </TableRow>
+  )
+}
