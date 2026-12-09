@@ -28,6 +28,8 @@ core_virtual_machine_memory_in_megabytes=8192
 core_virtual_machine_disk_in_gigabytes=80
 # Saved by "core", so "node" on Mac #1 can suggest the backend address.
 core_address_file="$trinity_home/core-address"
+# Saved by "core": the network trinity-core uses, so running it again (an update) does not ask again.
+core_network_file="$trinity_home/core-network"
 
 node_agent_folder="$trinity_home/node-agent"
 node_agent_port=7070
@@ -232,15 +234,23 @@ set_up_core() {
 
     step "Choosing the network"
     local network_interface network_option suggested_network="en0"
-    note "On the Mac Studio: en0 (Ethernet). trinity-core then joins the office network directly (bridged),"
-    note "so browsers and the other Macs reach it."
-    note "Testing on one Mac (a laptop): nat. Only this Mac can then reach trinity-core."
-    # Laptops are on Wi-Fi, where bridging usually fails, so they suggest nat. Press Enter to accept.
-    if is_laptop; then
-        suggested_network="nat"
-        note "This is a laptop, so nat is suggested."
+    if [ -f "$core_network_file" ] && tart list --format json | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""; then
+        # An update: keep what was chosen at the install. To choose again, delete the file and run core.
+        network_interface="$(cat "$core_network_file")"
+        note "Keeping the network chosen at the install: $network_interface (saved in $core_network_file)."
+    else
+        note "On the Mac Studio: en0 (Ethernet). trinity-core then joins the office network directly (bridged),"
+        note "so browsers and the other Macs reach it."
+        note "Testing on one Mac (a laptop): nat. Only this Mac can then reach trinity-core."
+        # Laptops are on Wi-Fi, where bridging usually fails, so they suggest nat. Press Enter to accept.
+        if is_laptop; then
+            suggested_network="nat"
+            note "This is a laptop, so nat is suggested."
+        fi
+        network_interface="$(ask "Network interface to bridge to, or nat" "$suggested_network")"
+        mkdir -p "$trinity_home"
+        printf '%s\n' "$network_interface" > "$core_network_file"
     fi
-    network_interface="$(ask "Network interface to bridge to, or nat" "$suggested_network")"
     if [ "$network_interface" = "nat" ]; then
         network_option=""
     else
@@ -294,6 +304,9 @@ set_up_core() {
 
     say "Now this Mac joins Trinity as the first Mac, which runs instances too"
     set_up_node "http://$core_ip_address" "$join_code"
+
+    say "Backing up the database every night"
+    bash "$trinity_folder/setup/database-backup.sh" schedule
 
     say "All set. Next steps:"
     note "1. Open the setup link above and fill in your name, email and password (you become the admin)."
