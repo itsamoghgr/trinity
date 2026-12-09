@@ -43,7 +43,9 @@ export function isNodeSettingsValid(settings: NodeSettings): boolean {
 /** Adds a Mac, then shows its agent token once. */
 export function RegisterNodeDialog() {
   const [open, setOpen] = useState(false)
-  const [registration, setRegistration] = useState<NodeRegistration | null>(null)
+  const [registration, setRegistration] = useState<NodeRegistration | null>(
+    null
+  )
 
   function changeOpen(isOpen: boolean) {
     setOpen(isOpen)
@@ -59,11 +61,23 @@ export function RegisterNodeDialog() {
           <PlusIcon /> Add Mac
         </Button>
       </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent
+        className="sm:max-w-lg"
+        // The token is shown only once: only the Done button closes this, not a stray click, Esc or the ×.
+        showCloseButton={registration === null}
+        onInteractOutside={(event) => registration && event.preventDefault()}
+        onEscapeKeyDown={(event) => registration && event.preventDefault()}
+      >
         {registration ? (
-          <AgentTokenView registration={registration} onDone={() => changeOpen(false)} />
+          <AgentTokenView
+            registration={registration}
+            onDone={() => changeOpen(false)}
+          />
         ) : open ? (
-          <RegisterNodeForm onCancel={() => changeOpen(false)} onRegistered={setRegistration} />
+          <RegisterNodeForm
+            onCancel={() => changeOpen(false)}
+            onRegistered={setRegistration}
+          />
         ) : null}
       </DialogContent>
     </Dialog>
@@ -89,7 +103,8 @@ function RegisterNodeForm({ onCancel, onRegistered }: RegisterNodeFormProps) {
       <DialogHeader>
         <DialogTitle>Add Mac</DialogTitle>
         <DialogDescription>
-          Register a Mac Studio that runs the Trinity node-agent. You get a token for its settings.
+          Register a Mac Studio that runs the Trinity node-agent. You get a
+          token for its settings.
         </DialogDescription>
       </DialogHeader>
       <NodeSettingsFields settings={settings} onChange={setSettings} />
@@ -102,7 +117,10 @@ function RegisterNodeForm({ onCancel, onRegistered }: RegisterNodeFormProps) {
         <Button type="button" variant="outline" onClick={onCancel}>
           Cancel
         </Button>
-        <Button type="submit" disabled={!isNodeSettingsValid(settings) || registerNode.isPending}>
+        <Button
+          type="submit"
+          disabled={!isNodeSettingsValid(settings) || registerNode.isPending}
+        >
           {registerNode.isPending ? "Adding…" : "Add Mac"}
         </Button>
       </DialogFooter>
@@ -110,28 +128,41 @@ function RegisterNodeForm({ onCancel, onRegistered }: RegisterNodeFormProps) {
   )
 }
 
-function AgentTokenView({ registration, onDone }: { registration: NodeRegistration; onDone: () => void }) {
+function AgentTokenView({
+  registration,
+  onDone,
+}: {
+  registration: NodeRegistration
+  onDone: () => void
+}) {
   return (
     <div className="flex flex-col gap-5">
       <DialogHeader>
         <DialogTitle>{registration.node.name} added</DialogTitle>
         <DialogDescription>
           On that Mac, in the Trinity folder, run{" "}
-          <code className="font-mono text-xs">bash setup/setup-mac.sh node</code> and paste these two values
-          when it asks. They let the Mac report to Trinity.
+          <code className="font-mono text-xs">
+            bash setup/setup-mac.sh node
+          </code>{" "}
+          and paste these two values when it asks. They let the Mac report to
+          Trinity.
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-1.5">
         <p className="text-xs text-muted-foreground">Mac id</p>
         <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
-          <code className="min-w-0 flex-1 truncate font-mono text-xs">{registration.node.id}</code>
+          <code className="min-w-0 flex-1 truncate font-mono text-xs">
+            {registration.node.id}
+          </code>
           <CopyButton text={registration.node.id} label="Mac id" />
         </div>
       </div>
       <div className="flex flex-col gap-1.5">
         <p className="text-xs text-muted-foreground">Agent token</p>
         <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
-          <code className="min-w-0 flex-1 truncate font-mono text-xs">{registration.agent_token}</code>
+          <code className="min-w-0 flex-1 truncate font-mono text-xs">
+            {registration.agent_token}
+          </code>
           <CopyButton text={registration.agent_token} label="agent token" />
         </div>
       </div>
@@ -152,18 +183,31 @@ type NodeSettingsFieldsProps = {
 }
 
 /** The fields for a Mac, shared by the Add and Edit dialogs. */
-export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsProps) {
-  const isNameValid = settings.name === "" || NODE_NAME_PATTERN.test(settings.name)
+export function NodeSettingsFields({
+  settings,
+  onChange,
+}: NodeSettingsFieldsProps) {
+  const isNameValid =
+    settings.name === "" || NODE_NAME_PATTERN.test(settings.name)
 
-  function changeText(field: "name" | "agent_url" | "public_address", value: string) {
+  function changeText(
+    field: "name" | "agent_url" | "public_address",
+    value: string
+  ) {
     onChange({ ...settings, [field]: value })
   }
 
   function changeNumber(
-    field: "reserved_cpu_cores" | "reserved_memory_in_gigabytes" | "reserved_disk_in_gigabytes",
+    field:
+      | "reserved_cpu_cores"
+      | "reserved_memory_in_gigabytes"
+      | "reserved_disk_in_gigabytes",
     value: string
   ) {
-    onChange({ ...settings, [field]: Math.max(0, Number.parseInt(value, 10) || 0) })
+    onChange({
+      ...settings,
+      [field]: Math.max(0, Number.parseInt(value, 10) || 0),
+    })
   }
 
   return (
@@ -173,7 +217,9 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
         <Input
           id="node-name"
           value={settings.name}
-          onChange={(event) => changeText("name", event.target.value.toLowerCase())}
+          onChange={(event) =>
+            changeText("name", event.target.value.toLowerCase())
+          }
           placeholder="mac-studio-1"
           maxLength={50}
           aria-invalid={!isNameValid}
@@ -181,7 +227,13 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
           className="font-mono"
           autoFocus
         />
-        <p className={isNameValid ? "text-xs text-muted-foreground" : "text-xs text-destructive"}>
+        <p
+          className={
+            isNameValid
+              ? "text-xs text-muted-foreground"
+              : "text-xs text-destructive"
+          }
+        >
           Starts with a letter; only lowercase letters, numbers and dashes.
         </p>
       </div>
@@ -190,12 +242,16 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
         <Input
           id="node-agent-url"
           value={settings.agent_url}
-          onChange={(event) => changeText("agent_url", event.target.value.trim())}
+          onChange={(event) =>
+            changeText("agent_url", event.target.value.trim())
+          }
           placeholder="http://192.168.1.20:7070"
           spellCheck={false}
           className="font-mono"
         />
-        <p className="text-xs text-muted-foreground">Where Trinity reaches the node-agent on this Mac.</p>
+        <p className="text-xs text-muted-foreground">
+          Where Trinity reaches the node-agent on this Mac.
+        </p>
       </div>
       <div className="flex flex-col gap-2">
         <Label htmlFor="node-public-address">Address for ssh</Label>
@@ -207,13 +263,20 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
           spellCheck={false}
           className="font-mono"
         />
-        <p className="text-xs text-muted-foreground">The host name or IP people use in their ssh command.</p>
+        <p className="text-xs text-muted-foreground">
+          The host name or IP people use in their ssh command.
+        </p>
       </div>
       <fieldset className="flex flex-col gap-2">
-        <legend className="mb-2 text-sm font-medium">Kept free for macOS</legend>
+        <legend className="mb-2 text-sm font-medium">
+          Kept free for macOS
+        </legend>
         <div className="grid grid-cols-3 gap-3">
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="node-reserved-cpu" className="text-xs text-muted-foreground">
+            <Label
+              htmlFor="node-reserved-cpu"
+              className="text-xs text-muted-foreground"
+            >
               CPU cores
             </Label>
             <Input
@@ -221,11 +284,16 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
               type="number"
               min={0}
               value={settings.reserved_cpu_cores}
-              onChange={(event) => changeNumber("reserved_cpu_cores", event.target.value)}
+              onChange={(event) =>
+                changeNumber("reserved_cpu_cores", event.target.value)
+              }
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="node-reserved-memory" className="text-xs text-muted-foreground">
+            <Label
+              htmlFor="node-reserved-memory"
+              className="text-xs text-muted-foreground"
+            >
               Memory (GB)
             </Label>
             <Input
@@ -233,11 +301,16 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
               type="number"
               min={0}
               value={settings.reserved_memory_in_gigabytes}
-              onChange={(event) => changeNumber("reserved_memory_in_gigabytes", event.target.value)}
+              onChange={(event) =>
+                changeNumber("reserved_memory_in_gigabytes", event.target.value)
+              }
             />
           </div>
           <div className="flex flex-col gap-1.5">
-            <Label htmlFor="node-reserved-disk" className="text-xs text-muted-foreground">
+            <Label
+              htmlFor="node-reserved-disk"
+              className="text-xs text-muted-foreground"
+            >
               Disk (GB)
             </Label>
             <Input
@@ -245,7 +318,9 @@ export function NodeSettingsFields({ settings, onChange }: NodeSettingsFieldsPro
               type="number"
               min={0}
               value={settings.reserved_disk_in_gigabytes}
-              onChange={(event) => changeNumber("reserved_disk_in_gigabytes", event.target.value)}
+              onChange={(event) =>
+                changeNumber("reserved_disk_in_gigabytes", event.target.value)
+              }
             />
           </div>
         </div>
