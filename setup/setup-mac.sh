@@ -34,6 +34,32 @@ jump_keys_settings="/etc/trinity/ssh-jump-keys.env"
 jump_sshd_settings="/etc/ssh/sshd_config.d/100-trinity-jump.conf"
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+
+# Numbered steps: set total_steps before the first one.
+step_number=0
+total_steps=0
+step() {
+    step_number=$((step_number + 1))
+    printf '\n\033[1m==> Step %d of %d: %s\033[0m\n' "$step_number" "$total_steps" "$*"
+}
+
+# wait_until "what" seconds command…  Runs the command every 2 seconds until it succeeds, showing the time so far.
+# Returns 1 when it has not succeeded within the given seconds.
+wait_until() {
+    local description="$1" timeout_in_seconds="$2" started_at=$SECONDS elapsed
+    shift 2
+    while ! "$@" >/dev/null 2>&1; do
+        elapsed=$((SECONDS - started_at))
+        if [ "$elapsed" -ge "$timeout_in_seconds" ]; then
+            printf '\n'
+            return 1
+        fi
+        printf '\r    %s… %d:%02d ' "$description" $((elapsed / 60)) $((elapsed % 60))
+        sleep 2
+    done
+    elapsed=$((SECONDS - started_at))
+    printf '\r    %s… done after %d:%02d\n' "$description" $((elapsed / 60)) $((elapsed % 60))
+}
 note() { printf '    %s\n' "$*"; }
 warn() { printf '\n\033[33mWarning: %s\033[0m\n' "$*"; }
 fail() { printf '\n\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
@@ -124,24 +150,35 @@ EOF
 }
 
 keep_this_mac_awake() {
-    say "Keeping this Mac awake and starting it again after a power cut (asks for your password)"
+    step "Keeping this Mac awake and starting it again after a power cut (asks for your password)"
     sudo pmset -a sleep 0 disksleep 0 autorestart 1
 }
 
 # ── core: the trinity-core VM with the central services ──────────────────────
 
+# Sets core_ip_address when Tart knows the VM's address. A bridged VM gets its address from the
+# office network, so Tart finds it with ARP; older Tart versions without --resolver try their default.
+find_core_ip_address() {
+    core_ip_address="$(tart ip "$core_virtual_machine_name" --resolver arp 2>/dev/null \
+        || tart ip "$core_virtual_machine_name" 2>/dev/null)"
+    [ -n "$core_ip_address" ]
+}
+
 set_up_core() {
+    total_steps=8
+    step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
 
-    say "About the first admin (the person who approves everyone else)"
+    step "About the first admin (the person who approves everyone else)"
     local network_interface admin_email admin_name
     admin_email="$(ask "Their email")"
     admin_name="$(ask "Their full name")"
     note "trinity-core joins the office network directly (bridged), so browsers and the other Macs reach it."
     network_interface="$(ask "Network interface of this Mac to bridge to" "en0")"
 
+    step "Getting the $core_virtual_machine_name VM"
     if ! tart list --format json | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""; then
-        say "Creating the $core_virtual_machine_name VM (downloads Ubuntu the first time, several GB)"
+        note "Downloading Ubuntu the first time (several GB); Tart shows the progress."
         tart clone "$core_virtual_machine_image" "$core_virtual_machine_name"
         tart set "$core_virtual_machine_name" \
             --cpu "$core_virtual_machine_cpu_cores" \
@@ -149,26 +186,21 @@ set_up_core() {
             --disk-size "$core_virtual_machine_disk_in_gigabytes"
     fi
 
-    say "Starting $core_virtual_machine_name, and again at every login"
+    step "Starting $core_virtual_machine_name, and again at every login"
     install_launch_agent "com.trinity.core-vm" "$trinity_home" "$log_folder/core-vm.log" \
         "$(command -v tart)" run "$core_virtual_machine_name" --no-graphics "--net-bridged=$network_interface"
 
-    say "Waiting for $core_virtual_machine_name to get an address on the office network"
-    local core_ip_address
-    # A bridged VM gets its address from the office network, so Tart finds it with ARP, not its own DHCP list.
-    core_ip_address="$(tart ip "$core_virtual_machine_name" --resolver arp --wait 300 \
-        || tart ip "$core_virtual_machine_name" --wait 60)" \
+    step "Waiting for $core_virtual_machine_name to get an address on the office network"
+    core_ip_address=""
+    wait_until "Waiting for an address" 300 find_core_ip_address \
         || fail "No address after 5 minutes. Check $log_folder/core-vm.log and the network interface name."
     note "Address: $core_ip_address  (ask IT to reserve this address for it, so it never changes)"
 
-    say "Waiting for Tart's guest agent inside the VM (tart exec)"
-    for attempt in $(seq 1 40); do
-        tart exec "$core_virtual_machine_name" true 2>/dev/null && break
-        [ "$attempt" -eq 40 ] && fail "tart exec does not work in $core_virtual_machine_name, so the setup cannot continue."
-        sleep 3
-    done
+    step "Waiting for Tart's guest agent inside the VM (tart exec)"
+    wait_until "Waiting for the guest agent" 120 tart exec "$core_virtual_machine_name" true \
+        || fail "tart exec does not work in $core_virtual_machine_name, so the setup cannot continue."
 
-    say "Copying Trinity into the VM (/opt/trinity)"
+    step "Copying Trinity into the VM (/opt/trinity)"
     # COPYFILE_DISABLE: no macOS ._ files in the copy. deploy/.env is never copied: the VM keeps its own.
     COPYFILE_DISABLE=1 tar -C "$trinity_folder" -czf - \
         --exclude node_modules --exclude .next --exclude .venv --exclude __pycache__ \
@@ -176,7 +208,7 @@ set_up_core() {
         backend frontend deploy db setup \
         | tart exec -i "$core_virtual_machine_name" sudo bash -c 'mkdir -p /opt/trinity && tar -xzf - -C /opt/trinity'
 
-    say "Installing the services inside the VM"
+    step "Installing the services inside the VM (it shows its own steps)"
     tart exec "$core_virtual_machine_name" sudo bash /opt/trinity/setup/setup-core-services.sh \
         --site-url "http://$core_ip_address" --admin-email "$admin_email" --admin-name "$admin_name"
 
@@ -197,9 +229,11 @@ set_up_core() {
 # ── node: the node-agent and the trinity-jump account ────────────────────────
 
 set_up_node() {
+    total_steps=5
+    step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
 
-    say "Connecting this Mac to Trinity"
+    step "Connecting this Mac to Trinity"
     note "Register this Mac in the portal first (Admin › Macs). It shows the Mac's id and agent token once."
     local backend_url node_id agent_token suggested_backend_url=""
     [ -f "$core_address_file" ] && suggested_backend_url="$(cat "$core_address_file")"
@@ -232,7 +266,7 @@ set_up_node() {
 install_node_agent() {
     local backend_url="$1" node_id="$2" agent_token="$3"
 
-    say "Installing the node-agent in $node_agent_folder"
+    step "Installing the node-agent in $node_agent_folder"
     mkdir -p "$node_agent_folder"
     rsync -a --delete --exclude .venv --exclude .env --exclude __pycache__ \
         "$trinity_folder/node-agent/" "$node_agent_folder/"
@@ -251,21 +285,18 @@ EOF
     install_launch_agent "com.trinity.node-agent" "$node_agent_folder" "$log_folder/node-agent.log" \
         "$node_agent_folder/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "$node_agent_port"
 
-    for attempt in $(seq 1 20); do
-        if curl --fail --silent --output /dev/null --header "Authorization: Bearer $agent_token" \
-                "http://localhost:$node_agent_port/status"; then
-            note "The node-agent answers on port $node_agent_port."
-            return
-        fi
-        sleep 2
-    done
-    warn "The node-agent does not answer yet. See $log_folder/node-agent.log"
+    if wait_until "Waiting for the node-agent to answer" 60 curl --fail --silent --output /dev/null \
+            --header "Authorization: Bearer $agent_token" "http://localhost:$node_agent_port/status"; then
+        note "The node-agent answers on port $node_agent_port."
+    else
+        warn "The node-agent does not answer yet. See $log_folder/node-agent.log"
+    fi
 }
 
 set_up_jump_account() {
     local backend_url="$1" node_id="$2" agent_token="$3"
 
-    say "Setting up the $jump_username account that ssh passes through (asks for your password)"
+    step "Setting up the $jump_username account that ssh passes through (asks for your password)"
     note "It cannot log in or run anything: it only forwards each person to port 22 of their own running VMs."
     note "Its keys come live from the portal, so new keys work at once and disabled people are locked out."
 

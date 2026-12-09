@@ -19,6 +19,13 @@ admin_email=""
 admin_name=""
 
 say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+
+step_number=0
+total_steps=7
+step() {
+    step_number=$((step_number + 1))
+    printf '\n\033[1m==> Inside trinity-core, step %d of %d: %s\033[0m\n' "$step_number" "$total_steps" "$*"
+}
 fail() { printf '\n\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
 
 while [ $# -gt 0 ]; do
@@ -37,6 +44,7 @@ compose() { docker compose --project-directory "$deploy_folder" --file "$deploy_
 
 # ── Docker ───────────────────────────────────────────────────────────────────
 
+step "Docker"
 if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
     say "Installing Docker (Ubuntu's own packages)"
     export DEBIAN_FRONTEND=noninteractive
@@ -70,6 +78,7 @@ set_setting() {
     fi
 }
 
+step "Settings and secrets"
 if [ ! -f "$environment_file" ]; then
     say "Creating deploy/.env with new passwords and keys"
     jwt_secret="$(random_secret)"
@@ -94,30 +103,31 @@ fi
 
 # ── Start everything ─────────────────────────────────────────────────────────
 
-say "Building and starting the services (the first build takes several minutes)"
+step "Building and starting the services (the first build takes 10 minutes or more; Docker shows each part)"
 compose up --detach --build
 
 wait_until_answering() {
-    local name="$1" url="$2" service="$3"
-    say "Waiting for $name to answer"
-    for attempt in $(seq 1 60); do
-        if curl --fail --silent --output /dev/null "$url"; then
-            return
-        fi
-        [ "$attempt" -eq 60 ] && fail "$name did not start. See: docker compose logs $service"
-        sleep 5
+    local name="$1" url="$2" service="$3" started_at=$SECONDS elapsed
+    step "Waiting for $name to answer"
+    while ! curl --fail --silent --output /dev/null "$url"; do
+        elapsed=$((SECONDS - started_at))
+        [ "$elapsed" -ge 300 ] && fail "$name did not start within 5 minutes. See: docker compose logs $service"
+        printf '\r    Waiting… %d:%02d ' $((elapsed / 60)) $((elapsed % 60))
+        sleep 2
     done
+    elapsed=$((SECONDS - started_at))
+    printf '\r    Answering after %d:%02d\n' $((elapsed / 60)) $((elapsed % 60))
 }
 wait_until_answering "the backend" http://localhost/api/health backend
 # Creating the first admin asks Supabase Auth for the invite link.
 wait_until_answering "Supabase Auth" http://localhost/auth/v1/health supabase-auth
 
-say "Updating the database tables"
+step "Updating the database tables"
 compose exec -T backend alembic upgrade head
 
 # ── First admin ──────────────────────────────────────────────────────────────
 
-say "Creating the first admin"
+step "Creating the first admin"
 if first_admin_output="$(compose exec -T backend python -m app.commands.create_first_admin \
         --email "$admin_email" --full-name "$admin_name" 2>&1)"; then
     printf '%s\n' "$first_admin_output"
