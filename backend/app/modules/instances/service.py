@@ -342,6 +342,35 @@ class InstanceService:
                 chosen_keys.setdefault(instance_id, []).append(ssh_key)
         return chosen_keys
 
+    # ── A Mac that is gone for good ──────────────────────────────────────────
+
+    async def remove_instances_of_silent_node(self, node_id: uuid.UUID, acting_user: AuthenticatedUser) -> None:
+        """An admin gives up on a Mac that stopped reporting: its instances are marked deleted without asking it,
+        their space on it is released (so the Mac can be removed) and their owners' quota is free again.
+        If the Mac ever comes back, its VMs are still on its disk; Trinity no longer knows them."""
+        node = await self.node_service.ensure_node_is_silent(node_id)
+        now = datetime.now(UTC)
+        for instance in await self.instance_repository.list_instances_on_node_for_update(node_id):
+            instance.status = InstanceStatus.DELETED.value
+            instance.deleted_at = now
+            instance.ip_address = None
+            instance.creation_step = None
+            instance.download_percent = None
+            instance.failure_message = f"Removed together with its Mac {node.name}, which stopped reporting."
+            await self.instance_repository.save_instance(instance)
+            await self.node_service.release_capacity(
+                node_id,
+                CapacityRequest(
+                    cpu_cores=instance.cpu_cores,
+                    memory_in_gigabytes=instance.memory_in_gigabytes,
+                    disk_in_gigabytes=instance.disk_in_gigabytes,
+                ),
+            )
+            await self.audit_log_service.record(
+                acting_user, AuditAction.INSTANCE_REMOVED_WITH_MAC, instance.id, instance.name,
+                {"node": node.name, "owner_user_id": str(instance.owner_user_id)},
+            )
+
     # ── Sharing ──────────────────────────────────────────────────────────────
 
     async def list_shares(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> list[InstanceShareResponse]:

@@ -20,6 +20,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { TableCell, TableRow } from "@/components/ui/table"
+import { useEveryonesInstances } from "@/features/instances/instance-hooks"
 import { useHasPermission } from "@/features/profile/profile-hooks"
 
 import { useRemoveNode, useUpdateNode } from "../node-hooks"
@@ -35,6 +36,16 @@ export const COLUMN_VISIBILITY = {
 }
 
 const SECONDS_IN = { minute: 60, hour: 60 * 60, day: 24 * 60 * 60 }
+
+/** The backend counts a Mac as gone after 3 missed heartbeats (30 seconds apart). */
+const SECONDS_WITHOUT_HEARTBEAT_UNTIL_OFFLINE = 90
+
+function hasStoppedReporting(node: Node): boolean {
+  return (
+    node.last_heartbeat_at === null ||
+    (Date.now() - new Date(node.last_heartbeat_at).getTime()) / 1000 > SECONDS_WITHOUT_HEARTBEAT_UNTIL_OFFLINE
+  )
+}
 
 /** "12 seconds ago", "3 hours ago", or "Never" for a Mac that has not reported yet. */
 function describeHeartbeat(lastHeartbeatAt: string | null): string {
@@ -66,12 +77,46 @@ export function NodeRow({ node }: { node: Node }) {
   const removeNode = useRemoveNode()
 
   const isInMaintenance = node.status === "maintenance"
+  const hasInstances =
+    node.allocated_cpu_cores + node.allocated_memory_in_gigabytes + node.allocated_disk_in_gigabytes > 0
+  // A Mac that is gone for good can only be removed together with its instances.
+  const removesInstances = hasInstances && hasStoppedReporting(node)
+  // Their names, for the confirmation; only people who may see everyone's instances get them.
+  const everyonesInstances = useEveryonesInstances(isRemoveOpen && removesInstances)
+  const instanceNames = (everyonesInstances.data ?? [])
+    .filter((instance) => instance.node_name === node.name && instance.status !== "deleted")
+    .map((instance) => instance.name)
+
+  let removeDescription =
+    "Its node-agent is refused from then on. To use this Mac again, add it again and run setup-mac.sh node."
+  if (removesInstances) {
+    const instanceList = instanceNames.length > 0 ? ` (${instanceNames.join(", ")})` : ""
+    removeDescription =
+      (node.last_heartbeat_at === null
+        ? "It never reported. "
+        : `It stopped reporting ${describeHeartbeat(node.last_heartbeat_at)}. `) +
+      `Its instances${instanceList} are marked deleted: their owners lose them and get their quota back. ` +
+      "If the Mac ever comes back, their VMs are still on its disk and must be deleted there by hand. " +
+      removeDescription
+  } else if (hasInstances) {
+    removeDescription =
+      "It still has instances and still reports, so it cannot be removed yet. Delete its instances first; " +
+      "to stop new ones landing on it meanwhile, put it in maintenance."
+  }
 
   function remove() {
-    removeNode.mutate(node.id, {
-      onSuccess: () => toast.success(`${node.name} was removed from Trinity.`),
-      onError: (error) => toast.error(error.message),
-    })
+    removeNode.mutate(
+      { nodeId: node.id, removeInstances: removesInstances },
+      {
+        onSuccess: () =>
+          toast.success(
+            removesInstances
+              ? `${node.name} and its instances were removed from Trinity.`
+              : `${node.name} was removed from Trinity.`
+          ),
+        onError: (error) => toast.error(error.message),
+      }
+    )
   }
 
   function setMaintenance(shouldBeInMaintenance: boolean) {
@@ -214,9 +259,13 @@ export function NodeRow({ node }: { node: Node }) {
             <ConfirmDialog
               open={isRemoveOpen}
               onOpenChange={setIsRemoveOpen}
-              title={`Remove ${node.name} from Trinity?`}
-              description="Only a Mac without instances can be removed. Its node-agent is refused from then on. To use this Mac again, add it again and run setup-mac.sh node with the new token."
-              confirmLabel="Remove Mac"
+              title={
+                removesInstances
+                  ? `Remove ${node.name} and its instances?`
+                  : `Remove ${node.name} from Trinity?`
+              }
+              description={removeDescription}
+              confirmLabel={removesInstances ? "Remove Mac and instances" : "Remove Mac"}
               onConfirm={remove}
               isDestructive
             />

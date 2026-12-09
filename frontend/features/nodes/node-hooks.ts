@@ -3,6 +3,7 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
 import { useHasPermission } from "@/features/profile/profile-hooks"
+import { useReloadInstances } from "@/features/instances/instance-hooks"
 import { useSession } from "@/features/session/session-hooks"
 
 import { fetchJoinCode, fetchNodes, registerNode, removeNode, replaceJoinCode, updateNode } from "./node-api"
@@ -52,13 +53,17 @@ export function useRegisterNode() {
 
 export function useRemoveNode() {
   const queryClient = useQueryClient()
+  const reloadInstances = useReloadInstances()
   return useMutation({
     mutationFn: removeNode,
-    onSuccess: (_nothing, removedNodeId) => {
+    onSuccess: (_nothing, { nodeId, removeInstances }) => {
       queryClient.setQueryData<Node[]>(nodeQueryKeys.allNodes, (currentNodes = []) =>
-        currentNodes.filter((node) => node.id !== removedNodeId)
+        currentNodes.filter((node) => node.id !== nodeId)
       )
-      return queryClient.invalidateQueries({ queryKey: nodeQueryKeys.allNodes })
+      return Promise.all([
+        queryClient.invalidateQueries({ queryKey: nodeQueryKeys.allNodes }),
+        removeInstances ? reloadInstances() : undefined,
+      ])
     },
   })
 }

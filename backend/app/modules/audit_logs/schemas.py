@@ -72,6 +72,8 @@ class AuditAction(StrEnum):
     INSTANCE_AUTOMATICALLY_STOPPED = "instance.automatically_stopped"
     INSTANCE_AUTOMATICALLY_DELETED = "instance.automatically_deleted"
     INSTANCE_AUTOMATICALLY_FAILED = "instance.automatically_failed"
+    # An admin removed a Mac that stopped reporting for good; its instances went with it.
+    INSTANCE_REMOVED_WITH_MAC = "instance.removed_with_mac"
 
 
 class AuditLogEntryResponse(BaseModel):

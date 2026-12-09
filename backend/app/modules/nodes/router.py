@@ -1,11 +1,17 @@
-"""HTTP endpoints for nodes (the Mac Studios). Endpoints only call NodeService."""
+"""HTTP endpoints for nodes (the Mac Studios). Endpoints call NodeService.
+
+Removing a Mac together with its instances also calls InstanceService, which marks them deleted:
+NodeService cannot do that itself, because InstanceService already depends on it.
+"""
 
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Query, status
 
 from app.core.configuration import Settings, get_settings
+from app.modules.instances.dependencies import get_instance_service
+from app.modules.instances.service import InstanceService
 from app.modules.nodes.dependencies import get_agent_token, get_node_service
 from app.modules.nodes.schemas import (
     HeartbeatRequest,
@@ -24,6 +30,7 @@ from app.modules.users.schemas import AuthenticatedUser
 router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 
 NodeServiceDependency = Annotated[NodeService, Depends(get_node_service)]
+InstanceServiceDependency = Annotated[InstanceService, Depends(get_instance_service)]
 NodeViewer = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.NODES_VIEW))]
 NodeManager = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.NODES_MANAGE))]
 SettingsDependency = Annotated[Settings, Depends(get_settings)]
@@ -76,8 +83,18 @@ async def update_node(
 
 
 @router.delete("/{node_id}", status_code=status.HTTP_204_NO_CONTENT)
-async def remove_node(node_id: uuid.UUID, node_manager: NodeManager, node_service: NodeServiceDependency) -> None:
-    """Only a Mac without instances. Its node-agent is refused from then on."""
+async def remove_node(
+    node_id: uuid.UUID,
+    node_manager: NodeManager,
+    node_service: NodeServiceDependency,
+    instance_service: InstanceServiceDependency,
+    remove_instances: Annotated[
+        bool, Query(description="Also mark its instances deleted. Only for a Mac that stopped reporting.")
+    ] = False,
+) -> None:
+    """A Mac without instances, or with remove_instances a dead one with them. Its node-agent is refused from then on."""
+    if remove_instances:
+        await instance_service.remove_instances_of_silent_node(node_id, node_manager)
     await node_service.remove_node(node_id, node_manager)
 
 

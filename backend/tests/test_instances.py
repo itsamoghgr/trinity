@@ -726,6 +726,60 @@ async def test_a_mac_with_instances_cannot_be_removed(
     assert "Delete them first" in response.json()["detail"]
 
 
+async def test_a_silent_mac_is_removed_together_with_its_instances(
+    client, admin, employee, add_ssh_key, make_node, make_instance, database_session
+):
+    await add_ssh_key(employee)
+    node = await make_node(status="offline", last_heartbeat_at=datetime.now(UTC) - timedelta(days=2))
+    node_id, node_name = node.id, node.name
+    running = await make_instance(employee, node, status="running", name="web-server")
+    stopped = await make_instance(employee, node, status="stopped", name="database")
+    running_id, stopped_id = running.id, stopped.id
+    node.allocated_cpu_cores, node.allocated_memory_in_gigabytes, node.allocated_disk_in_gigabytes = 4, 8, 100
+    await database_session.commit()
+    admin_headers, employee_headers = authorization_headers(admin), authorization_headers(employee)
+
+    response = await client.delete(f"/api/nodes/{node_id}?remove_instances=true", headers=admin_headers)
+
+    assert response.status_code == 204
+    assert await database_session.get(Node, node_id) is None
+    for instance_id in (running_id, stopped_id):
+        instance = await database_session.get(Instance, instance_id)
+        await database_session.refresh(instance)
+        assert instance.status == "deleted"
+        assert instance.deleted_at is not None
+        assert node_name in instance.failure_message
+    assert (await client.get(INSTANCES_URL, headers=employee_headers)).json() == []
+    audit_log = (await client.get("/api/audit-logs", headers=admin_headers)).json()["entries"]
+    removed_with_mac = [entry for entry in audit_log if entry["action"] == "instance.removed_with_mac"]
+    assert sorted(entry["target_name"] for entry in removed_with_mac) == ["database", "web-server"]
+
+
+async def test_a_mac_that_still_reports_is_not_removed_with_its_instances(
+    client, admin, employee, add_ssh_key, make_node, make_instance, database_session
+):
+    await add_ssh_key(employee)
+    node = await make_node()
+    node_id = node.id
+    instance = await make_instance(employee, node, status="running")
+    instance_id = instance.id
+
+    response = await client.delete(f"/api/nodes/{node_id}?remove_instances=true", headers=authorization_headers(admin))
+
+    assert response.status_code == 409
+    assert "still reporting" in response.json()["detail"]
+    assert await database_session.get(Node, node_id) is not None
+    assert (await database_session.get(Instance, instance_id)).deleted_at is None
+
+
+async def test_employee_cannot_remove_a_mac_with_its_instances(client, employee, make_node):
+    node = await make_node(status="offline", last_heartbeat_at=datetime.now(UTC) - timedelta(days=2))
+
+    response = await client.delete(f"/api/nodes/{node.id}?remove_instances=true", headers=authorization_headers(employee))
+
+    assert response.status_code == 403
+
+
 async def test_deleted_instances_do_not_block_removing_their_mac(
     client, admin, employee, make_node, make_instance, database_session
 ):

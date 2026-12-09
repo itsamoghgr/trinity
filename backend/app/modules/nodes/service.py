@@ -121,6 +121,16 @@ class NodeService:
             )
         return self._to_response(saved_node)
 
+    async def ensure_node_is_silent(self, node_id: uuid.UUID) -> NodeResponse:
+        """Before giving up on a Mac's instances: refuses while the Mac still reports, so it is really gone."""
+        node = await self._get_node_or_raise(node_id)
+        if self._has_recent_heartbeat(node):
+            raise ConflictError(
+                f"{node.name} is still reporting, so its instances can be deleted the normal way. "
+                "Only a Mac that stopped reporting can be removed together with its instances."
+            )
+        return self._to_response(node)
+
     async def remove_node(self, node_id: uuid.UUID, actor: AuditActor) -> None:
         """Removes a Mac from Trinity. Only an empty one: its instances must be deleted first.
 
@@ -131,7 +141,8 @@ class NodeService:
         if node.allocated_cpu_cores or node.allocated_memory_in_gigabytes or node.allocated_disk_in_gigabytes:
             raise ConflictError(
                 f"{node.name} still has instances on it. Delete them first, then remove the Mac. "
-                "To stop new instances landing on it meanwhile, put it in maintenance."
+                "To stop new instances landing on it meanwhile, put it in maintenance. "
+                "If the Mac is gone for good and shows offline, it can be removed together with its instances."
             )
         node_name = node.name
         await self.node_repository.delete_node(node)

@@ -58,6 +58,16 @@ class InstanceRepository:
         )
         return list(await self.database_session.scalars(query))
 
+    async def list_instances_on_node_for_update(self, node_id: uuid.UUID) -> list[Instance]:
+        """Every instance on the Mac that is not deleted, in any status, locked until the transaction ends."""
+        query = (
+            select(Instance)
+            .where(Instance.node_id == node_id, Instance.deleted_at.is_(None))
+            .order_by(Instance.created_at)
+            .with_for_update()
+        )
+        return list(await self.database_session.scalars(query))
+
     async def get_instance_by_id(self, instance_id: uuid.UUID) -> Instance | None:
         return await self.database_session.get(Instance, instance_id)
 

@@ -10,8 +10,11 @@ export function registerNode(settings: NodeSettings): Promise<NodeRegistration> 
   return callBackend<NodeRegistration>("/api/nodes", { method: "POST", body: settings })
 }
 
-export function removeNode(nodeId: string): Promise<void> {
-  return callBackend<void>(`/api/nodes/${nodeId}`, { method: "DELETE" })
+/** removeInstances: a Mac that stopped reporting for good goes together with its instances (marked deleted). */
+export function removeNode({ nodeId, removeInstances }: { nodeId: string; removeInstances: boolean }): Promise<void> {
+  return callBackend<void>(`/api/nodes/${nodeId}${removeInstances ? "?remove_instances=true" : ""}`, {
+    method: "DELETE",
+  })
 }
 
 export function updateNode({ nodeId, changes }: { nodeId: string; changes: NodeUpdateRequest }): Promise<Node> {
