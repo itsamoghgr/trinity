@@ -80,6 +80,13 @@ export function InstanceConnectionDetails({ instance }: { instance: Instance }) 
       <TabsContent value="command" className="flex flex-col gap-4">
         <CommandBlock label="ssh command" text={sshCommand} />
         <p className="text-xs text-muted-foreground">Paste it into a terminal on your computer.</p>
+        {/* The Mac itself reaches its own private network, so sitting at it no jump is needed. */}
+        {isReachedDirectly ? null : (
+          <CommandBlock
+            label={`On ${instance.node_name ?? "the Mac it runs on"} itself`}
+            text={`ssh ${target}`}
+          />
+        )}
       </TabsContent>
 
       <TabsContent value="short-name" className="flex flex-col gap-4">
