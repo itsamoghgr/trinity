@@ -29,6 +29,7 @@ export type AuditAction =
   | "instance.delete_requested"
   | "instance.shared"
   | "instance.unshared"
+  | "instance.ssh_keys_changed"
   | "instance.automatically_stopped"
   | "instance.automatically_deleted"
   | "instance.automatically_failed"

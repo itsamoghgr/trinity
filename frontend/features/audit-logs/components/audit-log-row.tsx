@@ -34,6 +34,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "instance.delete_requested": "deleted instance",
   "instance.shared": "shared instance",
   "instance.unshared": "stopped sharing instance",
+  "instance.ssh_keys_changed": "changed the SSH keys of instance",
   "instance.automatically_stopped": "stopped instance",
   "instance.automatically_deleted": "deleted instance",
   "instance.automatically_failed": "marked as failed (stuck)",
