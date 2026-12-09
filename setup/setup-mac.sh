@@ -335,6 +335,25 @@ set_up_node() {
     note "Node-agent log: $log_folder/node-agent.log"
 }
 
+# The portal (trinity-core) calls the node-agent on port 7070. With the macOS firewall on, macOS asks
+# once whether python may accept connections; a "Deny" (or nobody there to answer) blocks every call,
+# while the Mac still looks online because its own reports go out. So the script allows it up front.
+allow_node_agent_through_firewall() {
+    local firewall="/usr/libexec/ApplicationFirewall/socketfilterfw" python_program
+    if ! "$firewall" --getglobalstate | grep -q "enabled"; then
+        return
+    fi
+    # The real program behind the venv's python link: the firewall decides per program file.
+    python_program="$("$node_agent_folder/.venv/bin/python" -c 'import os, sys; print(os.path.realpath(sys.executable))')"
+    say "Letting the node-agent through the macOS firewall (asks for your password)"
+    sudo "$firewall" --add "$python_program" >/dev/null
+    sudo "$firewall" --unblockapp "$python_program" >/dev/null
+    if "$firewall" --getblockall | grep -q "enabled"; then
+        warn "The firewall blocks all incoming connections, so the portal cannot reach this Mac.
+    Turn off 'Block all incoming connections' in System Settings › Network › Firewall › Options."
+    fi
+}
+
 install_node_agent() {
     local backend_url="$1" node_id="$2" agent_token="$3"
 
@@ -352,6 +371,8 @@ NODE_ID=$node_id
 AGENT_TOKEN=$agent_token
 EOF
     )
+
+    allow_node_agent_through_firewall
 
     say "Starting the node-agent, and again at every login"
     install_launch_agent "com.trinity.node-agent" "$node_agent_folder" "$log_folder/node-agent.log" \
