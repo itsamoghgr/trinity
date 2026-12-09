@@ -1,0 +1,378 @@
+"""Instances: creating one (keys, limits, choosing a Mac), who may see and change it,
+the background jobs that drive the node-agent, and the Macs' heartbeats."""
+
+from datetime import UTC, datetime, timedelta
+
+from app.modules.instances.models import Instance
+from app.modules.nodes.models import Node
+from tests.conftest import FAKE_VIRTUAL_MACHINE_IP_ADDRESS, authorization_headers
+
+INSTANCES_URL = "/api/instances"
+
+
+def instance_request(image_id, name: str = "web-server", memory_in_gigabytes: int = 4) -> dict:
+    return {
+        "name": name,
+        "image_id": str(image_id),
+        "cpu_cores": 2,
+        "memory_in_gigabytes": memory_in_gigabytes,
+        "disk_in_gigabytes": 50,
+    }
+
+
+# ── Creating ─────────────────────────────────────────────────────────────────
+
+
+async def test_creating_needs_an_ssh_key_first(client, employee, make_node, ubuntu_image):
+    await make_node()
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 409
+    assert "SSH public key" in response.json()["detail"]
+
+
+async def test_creating_reserves_space_and_queues_the_job(
+    client, employee, add_ssh_key, make_node, ubuntu_image, queued_jobs, database_session
+):
+    await add_ssh_key(employee)
+    node = await make_node()
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id, name="Web-Server"), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 202
+    instance = response.json()
+    assert instance["name"] == "web-server"
+    assert instance["status"] == "pending"
+    assert instance["node_name"] == "mac-studio-1"
+    assert queued_jobs == [("instances.create_instance", instance["id"])]
+    # Employees' instances expire after the role's 30 days.
+    expires_at = datetime.fromisoformat(instance["expires_at"])
+    assert timedelta(days=29) < expires_at - datetime.now(UTC) <= timedelta(days=30)
+    await database_session.refresh(node)
+    assert (node.allocated_cpu_cores, node.allocated_memory_in_gigabytes, node.allocated_disk_in_gigabytes) == (2, 4, 50)
+
+
+async def test_admin_instances_never_expire(client, admin, add_ssh_key, make_node, ubuntu_image):
+    await add_ssh_key(admin)
+    await make_node()
+
+    response = await client.post(INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(admin))
+
+    assert response.json()["expires_at"] is None
+
+
+async def test_two_instances_of_one_person_cannot_share_a_name(
+    client, employee, add_ssh_key, make_node, ubuntu_image
+):
+    await add_ssh_key(employee)
+    await make_node()
+    await client.post(INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee))
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 409
+
+
+async def test_creating_beyond_the_limit_is_refused(
+    client, employee, add_ssh_key, make_node, make_instance, ubuntu_image
+):
+    await add_ssh_key(employee)
+    node = await make_node()
+    for _ in range(3):
+        await make_instance(employee, node)
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 409
+    assert "your limit is 3" in response.json()["detail"]
+
+
+async def test_personal_no_limits_switch_lets_a_person_go_beyond(
+    client, admin, employee, add_ssh_key, make_node, make_instance, ubuntu_image
+):
+    await add_ssh_key(employee)
+    node = await make_node()
+    for _ in range(3):
+        await make_instance(employee, node)
+    await client.put(
+        f"/api/users/{employee.id}/quota", json={"has_no_limits": True}, headers=authorization_headers(admin)
+    )
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 202
+
+
+async def test_denied_create_permission_blocks_creating(client, admin, employee, add_ssh_key, make_node, ubuntu_image):
+    await add_ssh_key(employee)
+    await make_node()
+    await client.put(
+        f"/api/users/{employee.id}/permission-overrides",
+        json={"overrides": [{"permission_key": "instances.create", "effect": "deny"}]},
+        headers=authorization_headers(admin),
+    )
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 403
+
+
+# ── Choosing a Mac ───────────────────────────────────────────────────────────
+
+
+async def test_the_mac_with_the_most_free_memory_is_chosen(client, employee, add_ssh_key, make_node, ubuntu_image):
+    await add_ssh_key(employee)
+    await make_node("mac-studio-1", total_memory_in_gigabytes=64)
+    await make_node("mac-studio-2", total_memory_in_gigabytes=192)
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.json()["node_name"] == "mac-studio-2"
+
+
+async def test_a_mac_without_recent_heartbeat_is_not_used(client, employee, add_ssh_key, make_node, ubuntu_image):
+    await add_ssh_key(employee)
+    await make_node(last_heartbeat_at=datetime.now(UTC) - timedelta(minutes=5))
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 409
+    assert "No Mac has enough free capacity" in response.json()["detail"]
+
+
+async def test_a_mac_in_maintenance_is_not_used(client, employee, add_ssh_key, make_node, ubuntu_image):
+    await add_ssh_key(employee)
+    await make_node(status="maintenance")
+
+    response = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+
+    assert response.status_code == 409
+
+
+async def test_a_size_bigger_than_any_free_space_is_refused(
+    client, admin, add_ssh_key, make_node, ubuntu_image
+):
+    await add_ssh_key(admin)
+    # 64 GB minus the 8 GB the Mac keeps for itself leaves 56 GB.
+    await make_node(total_memory_in_gigabytes=64)
+
+    response = await client.post(
+        INSTANCES_URL,
+        json=instance_request(ubuntu_image.id, memory_in_gigabytes=60),
+        headers=authorization_headers(admin),
+    )
+
+    assert response.status_code == 409
+
+
+# ── Who may see and change an instance ───────────────────────────────────────
+
+
+async def test_others_cannot_see_my_instance(client, employee, make_user, make_node, make_instance):
+    instance = await make_instance(employee, await make_node())
+    colleague = await make_user()
+
+    response = await client.get(f"{INSTANCES_URL}/{instance.id}", headers=authorization_headers(colleague))
+
+    assert response.status_code == 404
+
+
+async def test_everyone_list_needs_the_view_all_permission(client, employee):
+    response = await client.get(f"{INSTANCES_URL}?everyone=true", headers=authorization_headers(employee))
+
+    assert response.status_code == 403
+
+
+async def test_admin_stops_someone_elses_instance(client, admin, employee, make_node, make_instance, queued_jobs):
+    instance = await make_instance(employee, await make_node())
+
+    response = await client.post(f"{INSTANCES_URL}/{instance.id}/stop", headers=authorization_headers(admin))
+
+    assert response.status_code == 202
+    assert response.json()["status"] == "stopping"
+    assert queued_jobs == [("instances.stop_instance", str(instance.id))]
+
+
+async def test_a_stopped_instance_cannot_be_stopped_again(client, employee, make_node, make_instance, queued_jobs):
+    instance = await make_instance(employee, await make_node(), status="stopped")
+
+    response = await client.post(f"{INSTANCES_URL}/{instance.id}/stop", headers=authorization_headers(employee))
+
+    assert response.status_code == 409
+    assert queued_jobs == []
+
+
+async def test_an_expired_instance_cannot_be_started_again(client, employee, make_node, make_instance):
+    instance = await make_instance(
+        employee, await make_node(), status="stopped", expires_at=datetime.now(UTC) - timedelta(hours=1)
+    )
+
+    response = await client.post(f"{INSTANCES_URL}/{instance.id}/start", headers=authorization_headers(employee))
+
+    assert response.status_code == 409
+    assert "expired" in response.json()["detail"]
+
+
+async def test_running_instance_shows_the_ssh_command(client, employee, make_node, make_instance):
+    instance = await make_instance(employee, await make_node())
+
+    response = await client.get(f"{INSTANCES_URL}/{instance.id}", headers=authorization_headers(employee))
+
+    assert response.json()["ssh_command"] == (
+        f"ssh -J trinity-jump@mac-studio-1.test admin@{FAKE_VIRTUAL_MACHINE_IP_ADDRESS}"
+    )
+
+
+# ── Background jobs (what the Celery worker runs) ────────────────────────────
+
+
+async def test_create_job_builds_the_vm_and_marks_it_running(
+    client, employee, add_ssh_key, make_node, ubuntu_image, background_instance_service, fake_node_agent, database_session
+):
+    await add_ssh_key(employee)
+    await make_node()
+    created = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+    instance_id = created.json()["id"]
+
+    await background_instance_service.run_create_job(instance_id)
+
+    instance = await database_session.get(Instance, instance_id)
+    await database_session.refresh(instance)
+    assert instance.status == "running"
+    assert str(instance.ip_address) == FAKE_VIRTUAL_MACHINE_IP_ADDRESS
+    assert ("mac-studio-1", "POST", "/vms") in fake_node_agent.requests
+
+
+async def test_create_job_records_why_it_failed(
+    client, employee, add_ssh_key, make_node, ubuntu_image, background_instance_service, fake_node_agent, database_session
+):
+    await add_ssh_key(employee)
+    await make_node()
+    created = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+    fake_node_agent.refuse_creating = True
+
+    await background_instance_service.run_create_job(created.json()["id"])
+
+    instance = await database_session.get(Instance, created.json()["id"])
+    await database_session.refresh(instance)
+    assert instance.status == "failed"
+    assert "disk full" in instance.failure_message
+
+
+async def test_delete_job_removes_the_vm_and_frees_the_space(
+    client, employee, add_ssh_key, make_node, ubuntu_image, background_instance_service, fake_node_agent, database_session
+):
+    await add_ssh_key(employee)
+    node = await make_node()
+    created = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+    instance_id = created.json()["id"]
+    await background_instance_service.run_create_job(instance_id)
+    await client.delete(f"{INSTANCES_URL}/{instance_id}", headers=authorization_headers(employee))
+
+    await background_instance_service.run_delete_job(instance_id)
+
+    instance = await database_session.get(Instance, instance_id)
+    await database_session.refresh(instance)
+    await database_session.refresh(node)
+    assert instance.status == "deleted"
+    assert fake_node_agent.virtual_machines == {}
+    assert node.allocated_memory_in_gigabytes == 0
+    listed = await client.get(INSTANCES_URL, headers=authorization_headers(employee))
+    assert listed.json() == []
+
+
+async def test_stop_and_start_jobs(
+    client, employee, make_node, make_instance, background_instance_service, fake_node_agent, database_session
+):
+    node = await make_node()
+    instance = await make_instance(employee, node)
+    fake_node_agent.virtual_machines[(node.name, instance.tart_vm_name)] = {
+        "name": instance.tart_vm_name, "state": "running", "ip_address": FAKE_VIRTUAL_MACHINE_IP_ADDRESS,
+    }
+
+    await client.post(f"{INSTANCES_URL}/{instance.id}/stop", headers=authorization_headers(employee))
+    await background_instance_service.run_stop_job(instance.id)
+    await database_session.refresh(instance)
+    assert instance.status == "stopped"
+    assert instance.ip_address is None
+
+    await client.post(f"{INSTANCES_URL}/{instance.id}/start", headers=authorization_headers(employee))
+    await background_instance_service.run_start_job(instance.id)
+    await database_session.refresh(instance)
+    assert instance.status == "running"
+
+
+# ── Macs: registering and heartbeats ─────────────────────────────────────────
+
+
+async def test_registered_mac_comes_online_with_its_first_heartbeat(client, admin, database_session):
+    registered = await client.post(
+        "/api/nodes",
+        json={"name": "Mac-Studio-3", "agent_url": "http://192.168.1.23:7070", "public_address": "192.168.1.23"},
+        headers=authorization_headers(admin),
+    )
+    node_id = registered.json()["node"]["id"]
+    agent_token = registered.json()["agent_token"]
+    assert registered.json()["node"]["name"] == "mac-studio-3"
+    assert registered.json()["node"]["status"] == "offline"
+
+    heartbeat = await client.post(
+        f"/api/nodes/{node_id}/heartbeat",
+        json={"total_cpu_cores": 24, "total_memory_in_gigabytes": 128, "total_disk_in_gigabytes": 1800, "agent_version": "0.1.0"},
+        headers={"Authorization": f"Bearer {agent_token}"},
+    )
+
+    assert heartbeat.status_code == 200
+    assert heartbeat.json()["status"] == "online"
+    assert heartbeat.json()["free_memory_in_gigabytes"] == 120
+
+
+async def test_heartbeat_with_a_wrong_token_is_refused(client, make_node):
+    node = await make_node()
+
+    response = await client.post(
+        f"/api/nodes/{node.id}/heartbeat",
+        json={"total_cpu_cores": 24, "total_memory_in_gigabytes": 128, "total_disk_in_gigabytes": 1800, "agent_version": "0.1.0"},
+        headers={"Authorization": "Bearer not-the-token"},
+    )
+
+    assert response.status_code == 401
+
+
+async def test_heartbeat_keeps_a_mac_in_maintenance(client, make_node, database_session):
+    node = await make_node(status="maintenance")
+
+    await client.post(
+        f"/api/nodes/{node.id}/heartbeat",
+        json={"total_cpu_cores": 24, "total_memory_in_gigabytes": 128, "total_disk_in_gigabytes": 1800, "agent_version": "0.1.0"},
+        headers={"Authorization": f"Bearer {node.agent_token}"},
+    )
+
+    refreshed_node = await database_session.get(Node, node.id)
+    await database_session.refresh(refreshed_node)
+    assert refreshed_node.status == "maintenance"

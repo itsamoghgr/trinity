@@ -6,6 +6,11 @@
 # and set SITE_URL=http://localhost:3000 in deploy/.env so invite links open the development portal.
 
 services:
+  # Lets the backend tests (backend/tests) reach their own trinity_test database from this Mac.
+  postgres:
+    ports:
+      - "127.0.0.1:5432:5432"
+
   backend:
     ports:
       - "127.0.0.1:8000:8000"

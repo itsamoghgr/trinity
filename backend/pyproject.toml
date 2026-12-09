@@ -14,3 +14,18 @@ dependencies = [
     "httpx>=0.28",
     "pyjwt>=2.10",
 ]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-asyncio>=1.5.0",
+]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# So the tests can import the app package from the backend folder.
+pythonpath = ["."]
+# Every async test runs in its own event loop without needing a marker.
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+asyncio_default_test_loop_scope = "function"

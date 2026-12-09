@@ -1,0 +1,469 @@
+"""Shared setup for the backend tests.
+
+The tests run against a real Postgres database, trinity_test, so they check the same SQL that production runs.
+Each test runs inside one transaction that is rolled back at the end, so tests never see each other's data.
+
+Outside services are replaced by fakes that remember what was asked of them:
+    FakeAuthRepository        Supabase Auth (invite links, bans, 2FA factors)
+    FakeNodeAgent             the node-agent on a Mac (creating, starting, stopping, deleting VMs)
+    queued_jobs               Celery jobs, recorded instead of sent to Redis
+
+Running the tests, from the backend folder, with the development Postgres started:
+    uv run pytest
+
+The database address comes from TEST_DATABASE_URL, or else is built from deploy/.env
+(TRINITY_BACKEND_DATABASE_PASSWORD) as postgresql://trinity_backend:...@localhost:5432/trinity_test.
+Create the database once with:
+    docker exec trinity-postgres-1 psql -U postgres -c "CREATE DATABASE trinity_test OWNER trinity_backend;"
+"""
+
+import base64
+import os
+import struct
+import subprocess
+import sys
+import uuid
+from collections.abc import AsyncIterator, Awaitable, Callable
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import jwt
+import pytest
+from dotenv import dotenv_values
+
+BACKEND_FOLDER = Path(__file__).resolve().parent.parent
+DEPLOY_ENVIRONMENT_FILE = BACKEND_FOLDER.parent / "deploy" / ".env"
+TEST_DATABASE_NAME = "trinity_test"
+TEST_JWT_SECRET = "a-secret-used-only-by-the-backend-tests-0123456789"
+TEST_SITE_URL = "http://trinity.test"
+
+
+def find_test_database_url() -> str:
+    test_database_url = os.environ.get("TEST_DATABASE_URL")
+    if test_database_url is None:
+        deploy_settings = dotenv_values(DEPLOY_ENVIRONMENT_FILE) if DEPLOY_ENVIRONMENT_FILE.exists() else {}
+        password = deploy_settings.get("TRINITY_BACKEND_DATABASE_PASSWORD")
+        if not password:
+            raise RuntimeError(
+                "Set TEST_DATABASE_URL, or fill in TRINITY_BACKEND_DATABASE_PASSWORD in deploy/.env."
+            )
+        test_database_url = f"postgresql://trinity_backend:{password}@localhost:5432/{TEST_DATABASE_NAME}"
+    # The tests run migrations on this database: never let them touch a real one by mistake.
+    if not test_database_url.rstrip("/").endswith("_test"):
+        raise RuntimeError(f"The test database name must end with _test, got: {test_database_url}")
+    return test_database_url
+
+
+# The app reads its settings when it is first imported, so they are set before any app import below.
+os.environ["DATABASE_URL"] = find_test_database_url()
+os.environ["REDIS_URL"] = "redis://redis-is-not-used-by-the-tests:6379/0"
+os.environ["SUPABASE_AUTH_URL"] = "http://supabase-auth-is-faked-in-the-tests"
+os.environ["SUPABASE_JWT_SECRET"] = TEST_JWT_SECRET
+os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-role-key-is-not-used-by-the-tests"
+os.environ["SITE_URL"] = TEST_SITE_URL
+
+import httpx  # noqa: E402
+from sqlalchemy import select  # noqa: E402
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E402
+from sqlalchemy.pool import NullPool  # noqa: E402
+
+from app.core.configuration import get_settings  # noqa: E402
+from app.core.database import get_database_session  # noqa: E402
+from app.core.errors import ExternalServiceError  # noqa: E402
+from app.main import app  # noqa: E402
+from app.modules.audit_logs.dependencies import get_audit_log_repository, get_audit_log_service  # noqa: E402
+from app.modules.auth import service as auth_service_module  # noqa: E402
+from app.modules.auth.dependencies import get_auth_repository, get_auth_service  # noqa: E402
+from app.modules.auth.repository import AuthRepository  # noqa: E402
+from app.modules.instances.dependencies import get_instance_repository, get_instance_service  # noqa: E402
+from app.modules.instances.models import Instance, InstanceImage  # noqa: E402
+from app.modules.instances.service import InstanceService  # noqa: E402
+from app.modules.nodes.dependencies import get_node_repository, get_node_service  # noqa: E402
+from app.modules.nodes.models import Node  # noqa: E402
+from app.modules.nodes.repository import NodeRepository  # noqa: E402
+from app.modules.nodes.service import NodeService  # noqa: E402
+from app.modules.roles.dependencies import get_role_repository, get_role_service  # noqa: E402
+from app.modules.roles.models import Role  # noqa: E402
+from app.modules.ssh_keys.dependencies import get_ssh_key_repository, get_ssh_key_service  # noqa: E402
+from app.modules.ssh_keys.models import SshKey  # noqa: E402
+from app.modules.users.dependencies import get_user_repository, get_user_service  # noqa: E402
+from app.modules.users.models import User, UserStatus  # noqa: E402
+from app.worker import celery_app  # noqa: E402
+
+FAKE_VIRTUAL_MACHINE_IP_ADDRESS = "192.168.64.10"
+
+
+# ── Fakes for outside services ───────────────────────────────────────────────
+
+
+class FakeAuthRepository(AuthRepository):
+    """Stands in for Supabase Auth. The same email always gets the same account id, as in Supabase Auth."""
+
+    def __init__(self) -> None:
+        self.user_ids_by_email: dict[str, uuid.UUID] = {}
+        self.updates_by_user_id: dict[uuid.UUID, list[dict[str, Any]]] = {}
+        self.deleted_user_ids: list[uuid.UUID] = []
+        # People who finished setting up an authenticator app.
+        self.user_ids_with_second_factor: set[uuid.UUID] = set()
+        self.refuse_bans = False
+
+    async def generate_link(self, link_type: str, email: str, redirect_to: str) -> dict[str, Any]:
+        user_id = self.user_ids_by_email.setdefault(email, uuid.uuid4())
+        return {"id": str(user_id), "action_link": f"{TEST_SITE_URL}/auth/v1/verify?type={link_type}&email={email}"}
+
+    async def update_user(self, user_id: uuid.UUID, attributes: dict[str, Any]) -> dict[str, Any]:
+        if self.refuse_bans and "ban_duration" in attributes:
+            raise ExternalServiceError("Supabase Auth refused the request (500): fake failure")
+        self.updates_by_user_id.setdefault(user_id, []).append(attributes)
+        return {"id": str(user_id)}
+
+    async def get_user(self, user_id: uuid.UUID) -> dict[str, Any]:
+        factors = [{"status": "verified"}] if user_id in self.user_ids_with_second_factor else []
+        return {"id": str(user_id), "factors": factors}
+
+    async def delete_user(self, user_id: uuid.UUID) -> None:
+        self.deleted_user_ids.append(user_id)
+
+
+class FakeNodeAgent:
+    """Stands in for the node-agents on every Mac: keeps the VMs in memory, keyed by Mac and VM name."""
+
+    def __init__(self) -> None:
+        self.virtual_machines: dict[tuple[str, str], dict[str, Any]] = {}
+        self.requests: list[tuple[str, str, str]] = []
+        self.refuse_creating = False
+
+    def handle(self, node: Node, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Returns the response body, or None for "404 not found"."""
+        self.requests.append((node.name, method, path))
+        path_parts = path.strip("/").split("/")
+
+        if method == "POST" and path_parts == ["vms"]:
+            if self.refuse_creating:
+                raise ExternalServiceError(f"The node-agent on {node.name} refused the request (500): disk full")
+            details = {"name": json["name"], "state": "running", "ip_address": FAKE_VIRTUAL_MACHINE_IP_ADDRESS}
+            self.virtual_machines[(node.name, json["name"])] = details
+            return {"name": json["name"], "state": "creating"}
+
+        virtual_machine = self.virtual_machines.get((node.name, path_parts[1])) if len(path_parts) > 1 else None
+        if virtual_machine is None:
+            return None
+        if method == "GET":
+            return virtual_machine
+        if method == "DELETE":
+            del self.virtual_machines[(node.name, path_parts[1])]
+            return {}
+        if path_parts[-1] == "start":
+            virtual_machine.update(state="running", ip_address=FAKE_VIRTUAL_MACHINE_IP_ADDRESS)
+        elif path_parts[-1] == "stop":
+            virtual_machine.update(state="stopped", ip_address=None)
+        return virtual_machine
+
+
+class FakeNodeAgentRepository(NodeRepository):
+    """The real nodes repository for the database; calls to a node-agent go to FakeNodeAgent instead of HTTP."""
+
+    def __init__(self, database_session: AsyncSession, fake_node_agent: FakeNodeAgent) -> None:
+        super().__init__(database_session)
+        self.fake_node_agent = fake_node_agent
+
+    async def _send_to_agent(
+        self,
+        node: Node,
+        method: str,
+        path: str,
+        json: dict[str, Any] | None = None,
+        missing_is_fine: bool = False,
+    ) -> dict[str, Any]:
+        response = self.fake_node_agent.handle(node, method, path, json)
+        if response is None:
+            if missing_is_fine:
+                return {}
+            raise ExternalServiceError(f"The node-agent on {node.name} refused the request (404): not found")
+        return response
+
+
+# ── Database ─────────────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="session", autouse=True)
+def migrated_test_database() -> None:
+    """Brings trinity_test up to the newest migration once per test run, with the real migrations."""
+    subprocess.run(
+        [sys.executable, "-m", "alembic", "upgrade", "head"],
+        cwd=BACKEND_FOLDER,
+        env=os.environ,
+        check=True,
+        capture_output=True,
+    )
+
+
+@pytest.fixture
+async def database_session() -> AsyncIterator[AsyncSession]:
+    """One session per test, inside a transaction that is rolled back afterwards.
+
+    Commits made by the app only end a savepoint inside that transaction, so nothing is kept.
+    """
+    test_engine = create_async_engine(get_settings().async_database_url, poolclass=NullPool)
+    async with test_engine.connect() as connection:
+        outer_transaction = await connection.begin()
+        session = AsyncSession(bind=connection, join_transaction_mode="create_savepoint", expire_on_commit=False)
+        try:
+            yield session
+        finally:
+            await session.close()
+            await outer_transaction.rollback()
+    await test_engine.dispose()
+
+
+# ── Fakes as fixtures ────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def fake_auth_repository() -> FakeAuthRepository:
+    return FakeAuthRepository()
+
+
+@pytest.fixture
+def fake_node_agent() -> FakeNodeAgent:
+    return FakeNodeAgent()
+
+
+@pytest.fixture
+def queued_jobs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
+    """Jobs the app sent to Celery, as (job name, instance id), instead of sending them to Redis."""
+    sent_jobs: list[tuple[str, str]] = []
+
+    def record_job(job_name: str, args: list[str], **options: Any) -> None:
+        sent_jobs.append((job_name, args[0]))
+
+    monkeypatch.setattr(celery_app, "send_task", record_job)
+    return sent_jobs
+
+
+@pytest.fixture(autouse=True)
+def forget_remembered_second_factor_setup() -> None:
+    """AuthService remembers for a minute who has 2FA set up; each test starts without that memory."""
+    auth_service_module._second_factor_setup_by_user_id.clear()
+
+
+# ── The app, as the portal sees it ───────────────────────────────────────────
+
+
+@pytest.fixture
+async def client(
+    database_session: AsyncSession,
+    fake_auth_repository: FakeAuthRepository,
+    fake_node_agent: FakeNodeAgent,
+    queued_jobs: list[tuple[str, str]],
+) -> AsyncIterator[httpx.AsyncClient]:
+    async def use_test_database_session() -> AsyncIterator[AsyncSession]:
+        try:
+            yield database_session
+            await database_session.commit()
+        except BaseException:
+            await database_session.rollback()
+            raise
+
+    app.dependency_overrides[get_database_session] = use_test_database_session
+    app.dependency_overrides[get_auth_repository] = lambda: fake_auth_repository
+    app.dependency_overrides[get_node_repository] = lambda: FakeNodeAgentRepository(database_session, fake_node_agent)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=TEST_SITE_URL) as test_client:
+            yield test_client
+    finally:
+        app.dependency_overrides.clear()
+
+
+def authorization_headers(user: User, assurance_level: str = "aal1") -> dict[str, str]:
+    """The login token Supabase Auth would give this person: aal1 after a password, aal2 after a 2FA code too."""
+    access_token = jwt.encode(
+        {
+            "sub": str(user.id),
+            "email": user.email,
+            "aud": "authenticated",
+            "exp": datetime.now(UTC) + timedelta(hours=1),
+            "session_id": str(uuid.uuid4()),
+            "aal": assurance_level,
+        },
+        TEST_JWT_SECRET,
+        algorithm="HS256",
+    )
+    return {"Authorization": f"Bearer {access_token}"}
+
+
+# ── Test data ────────────────────────────────────────────────────────────────
+# Test data is committed, as if an earlier request had saved it. Inside a test that only ends a savepoint,
+# so a failing request rolls back its own changes but not the data the test set up.
+
+
+@pytest.fixture
+def get_role(database_session: AsyncSession) -> Callable[[str], Awaitable[Role]]:
+    async def find_role(role_name: str) -> Role:
+        return await database_session.scalar(select(Role).where(Role.name == role_name))
+
+    return find_role
+
+
+@pytest.fixture
+def make_user(
+    database_session: AsyncSession, get_role: Callable[[str], Awaitable[Role]]
+) -> Callable[..., Awaitable[User]]:
+    """Saves a person with the given role and status, as if they had accepted their invite."""
+
+    async def create_user(
+        role_name: str = "employee", status: UserStatus = UserStatus.ACTIVE, email: str | None = None
+    ) -> User:
+        role = await get_role(role_name)
+        user_id = uuid.uuid4()
+        user = User(
+            id=user_id,
+            email=email or f"{role_name}-{user_id.hex[:8]}@trinity.test",
+            full_name=f"Test {role_name.title()}",
+            role_id=role.id,
+            status=status.value,
+            disabled_at=datetime.now(UTC) if status == UserStatus.DISABLED else None,
+        )
+        database_session.add(user)
+        await database_session.commit()
+        return user
+
+    return create_user
+
+
+@pytest.fixture
+async def admin(make_user: Callable[..., Awaitable[User]]) -> User:
+    return await make_user("admin")
+
+
+@pytest.fixture
+async def employee(make_user: Callable[..., Awaitable[User]]) -> User:
+    return await make_user("employee")
+
+
+def make_ed25519_public_key(comment: str = "someone@laptop") -> str:
+    """A well-formed ssh-ed25519 public key line with random key bytes."""
+
+    def length_prefixed(field: bytes) -> bytes:
+        return struct.pack(">I", len(field)) + field
+
+    key_bytes = length_prefixed(b"ssh-ed25519") + length_prefixed(os.urandom(32))
+    return f"ssh-ed25519 {base64.b64encode(key_bytes).decode()} {comment}"
+
+
+@pytest.fixture
+def add_ssh_key(database_session: AsyncSession) -> Callable[[User], Awaitable[None]]:
+    async def save_key(user: User) -> None:
+        public_key = make_ed25519_public_key()
+        database_session.add(
+            SshKey(
+                user_id=user.id,
+                name="laptop",
+                public_key=public_key,
+                fingerprint=f"SHA256:{uuid.uuid4().hex}",
+                key_type="ssh-ed25519",
+            )
+        )
+        await database_session.commit()
+
+    return save_key
+
+
+@pytest.fixture
+def make_node(database_session: AsyncSession) -> Callable[..., Awaitable[Node]]:
+    """Saves a Mac that just sent a heartbeat: 24 cores, 128 GB memory, 1000 GB disk, minus the default reserve."""
+
+    async def create_node(
+        name: str = "mac-studio-1",
+        total_memory_in_gigabytes: int = 128,
+        last_heartbeat_at: datetime | None = None,
+        status: str = "online",
+    ) -> Node:
+        node = Node(
+            name=name,
+            agent_url=f"http://{name}.test:7070",
+            agent_token=f"agent-token-of-{name}",
+            public_address=f"{name}.test",
+            status=status,
+            total_cpu_cores=24,
+            total_memory_in_gigabytes=total_memory_in_gigabytes,
+            total_disk_in_gigabytes=1000,
+            reserved_cpu_cores=2,
+            reserved_memory_in_gigabytes=8,
+            reserved_disk_in_gigabytes=50,
+            last_heartbeat_at=last_heartbeat_at or datetime.now(UTC),
+        )
+        database_session.add(node)
+        await database_session.commit()
+        return node
+
+    return create_node
+
+
+@pytest.fixture
+async def ubuntu_image(database_session: AsyncSession) -> InstanceImage:
+    """The base image the migrations add."""
+    return await database_session.scalar(select(InstanceImage).where(InstanceImage.name == "Ubuntu 24.04"))
+
+
+@pytest.fixture
+def make_instance(
+    database_session: AsyncSession, ubuntu_image: InstanceImage
+) -> Callable[..., Awaitable[Instance]]:
+    """Saves an instance in any status, without going through the portal."""
+
+    async def create_instance(
+        owner: User,
+        node: Node,
+        status: str = "running",
+        expires_at: datetime | None = None,
+        name: str | None = None,
+    ) -> Instance:
+        instance_id = uuid.uuid7()
+        instance = Instance(
+            id=instance_id,
+            name=name or f"instance-{instance_id.hex[-6:]}",
+            owner_user_id=owner.id,
+            node_id=node.id,
+            image_id=ubuntu_image.id,
+            cpu_cores=2,
+            memory_in_gigabytes=4,
+            disk_in_gigabytes=50,
+            status=status,
+            tart_vm_name=f"trinity-{instance_id}",
+            ip_address=FAKE_VIRTUAL_MACHINE_IP_ADDRESS if status == "running" else None,
+            expires_at=expires_at,
+        )
+        database_session.add(instance)
+        await database_session.commit()
+        return instance
+
+    return create_instance
+
+
+@pytest.fixture
+def background_instance_service(
+    database_session: AsyncSession, fake_auth_repository: FakeAuthRepository, fake_node_agent: FakeNodeAgent
+) -> InstanceService:
+    """The instance service as app/worker.py builds it for background jobs, with the fakes plugged in."""
+    settings = get_settings()
+    audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
+    role_service = get_role_service(get_role_repository(database_session), audit_log_service)
+    auth_service = get_auth_service(fake_auth_repository, settings)
+    user_service = get_user_service(get_user_repository(database_session), role_service, auth_service, audit_log_service)
+    return get_instance_service(
+        get_instance_repository(database_session),
+        get_node_service(FakeNodeAgentRepository(database_session, fake_node_agent), audit_log_service),
+        get_ssh_key_service(get_ssh_key_repository(database_session)),
+        user_service,
+        role_service,
+        audit_log_service,
+        settings,
+    )
+
+
+@pytest.fixture
+def background_node_service(database_session: AsyncSession, fake_node_agent: FakeNodeAgent) -> NodeService:
+    audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
+    return get_node_service(FakeNodeAgentRepository(database_session, fake_node_agent), audit_log_service)
