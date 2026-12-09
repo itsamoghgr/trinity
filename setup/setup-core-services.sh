@@ -1,0 +1,131 @@
+#!/usr/bin/env bash
+# Installs and starts Trinity's central services inside the trinity-core Linux VM (Ubuntu).
+#
+# setup-mac.sh (on Mac #1) copies the Trinity folder to /opt/trinity in the VM and runs this as root:
+#   bash /opt/trinity/setup/setup-core-services.sh \
+#       --site-url http://192.168.1.50 --admin-email someone@company.com --admin-name "Their Name"
+#
+# Safe to run again, for example after copying a newer version of Trinity: it keeps the existing
+# passwords and data, rebuilds the images, runs new migrations, and only creates the first admin once.
+
+set -euo pipefail
+
+trinity_folder="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+deploy_folder="$trinity_folder/deploy"
+environment_file="$deploy_folder/.env"
+
+site_url=""
+admin_email=""
+admin_name=""
+
+say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+fail() { printf '\n\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
+
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --site-url) site_url="${2%/}"; shift 2 ;;
+        --admin-email) admin_email="$2"; shift 2 ;;
+        --admin-name) admin_name="$2"; shift 2 ;;
+        *) fail "Unknown option: $1" ;;
+    esac
+done
+[ -n "$site_url" ] && [ -n "$admin_email" ] && [ -n "$admin_name" ] \
+    || fail "Usage: $0 --site-url URL --admin-email EMAIL --admin-name NAME"
+[ "$(id -u)" -eq 0 ] || fail "Run this as root (sudo)."
+
+compose() { docker compose --project-directory "$deploy_folder" --file "$deploy_folder/docker-compose.yml" "$@"; }
+
+# ── Docker ───────────────────────────────────────────────────────────────────
+
+if ! command -v docker >/dev/null || ! docker compose version >/dev/null 2>&1; then
+    say "Installing Docker (Ubuntu's own packages)"
+    export DEBIAN_FRONTEND=noninteractive
+    apt-get update
+    apt-get install --yes docker.io docker-compose-v2 openssl curl
+fi
+systemctl enable --now docker
+
+# ── Settings and secrets (deploy/.env) ───────────────────────────────────────
+
+# Hex only, so the values are safe inside database URLs.
+random_secret() { openssl rand -hex 32; }
+
+base64url() { openssl base64 -A | tr '+/' '-_' | tr -d '='; }
+
+# A Supabase Auth api key: a token with the given role, signed with the JWT secret, without expiry.
+signed_api_key() {
+    local role="$1" jwt_secret="$2" header payload signature
+    header="$(printf '{"alg":"HS256","typ":"JWT"}' | base64url)"
+    payload="$(printf '{"role":"%s","iss":"trinity","iat":%s}' "$role" "$(date +%s)" | base64url)"
+    signature="$(printf '%s.%s' "$header" "$payload" | openssl dgst -sha256 -hmac "$jwt_secret" -binary | base64url)"
+    printf '%s.%s.%s' "$header" "$payload" "$signature"
+}
+
+set_setting() {
+    local name="$1" value="$2"
+    if grep -q "^$name=" "$environment_file"; then
+        sed -i "s|^$name=.*|$name=$value|" "$environment_file"
+    else
+        printf '%s=%s\n' "$name" "$value" >> "$environment_file"
+    fi
+}
+
+if [ ! -f "$environment_file" ]; then
+    say "Creating deploy/.env with new passwords and keys"
+    jwt_secret="$(random_secret)"
+    umask 077
+    cat > "$environment_file" <<EOF
+# Created by setup-core-services.sh. Keep this file secret and keep a copy somewhere safe:
+# without it the database passwords and login keys are lost.
+SITE_URL=$site_url
+TRINITY_SITE_ADDRESS=:80
+POSTGRES_PASSWORD=$(random_secret)
+TRINITY_BACKEND_DATABASE_PASSWORD=$(random_secret)
+SUPABASE_AUTH_DATABASE_PASSWORD=$(random_secret)
+JWT_SECRET=$jwt_secret
+SUPABASE_ANON_KEY=$(signed_api_key anon "$jwt_secret")
+SUPABASE_SERVICE_ROLE_KEY=$(signed_api_key service_role "$jwt_secret")
+EOF
+    umask 022
+else
+    say "Keeping the existing deploy/.env; updating SITE_URL to $site_url"
+    set_setting SITE_URL "$site_url"
+fi
+
+# ── Start everything ─────────────────────────────────────────────────────────
+
+say "Building and starting the services (the first build takes several minutes)"
+compose up --detach --build
+
+wait_until_answering() {
+    local name="$1" url="$2" service="$3"
+    say "Waiting for $name to answer"
+    for attempt in $(seq 1 60); do
+        if curl --fail --silent --output /dev/null "$url"; then
+            return
+        fi
+        [ "$attempt" -eq 60 ] && fail "$name did not start. See: docker compose logs $service"
+        sleep 5
+    done
+}
+wait_until_answering "the backend" http://localhost/api/health backend
+# Creating the first admin asks Supabase Auth for the invite link.
+wait_until_answering "Supabase Auth" http://localhost/auth/v1/health supabase-auth
+
+say "Updating the database tables"
+compose exec -T backend alembic upgrade head
+
+# ── First admin ──────────────────────────────────────────────────────────────
+
+say "Creating the first admin"
+if first_admin_output="$(compose exec -T backend python -m app.commands.create_first_admin \
+        --email "$admin_email" --full-name "$admin_name" 2>&1)"; then
+    printf '%s\n' "$first_admin_output"
+elif printf '%s' "$first_admin_output" | grep -q "already exists"; then
+    echo "An admin already exists, so none was created. Admins invite new admins from the portal."
+else
+    printf '%s\n' "$first_admin_output" >&2
+    fail "Could not create the first admin."
+fi
+
+say "Trinity's central services are running at $site_url"

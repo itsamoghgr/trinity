@@ -1,0 +1,349 @@
+#!/usr/bin/env bash
+# Sets up a Mac Studio for Trinity. Run it from the Trinity folder on that Mac, as the user who
+# stays logged in on it (not root; it asks for your password when it needs admin rights).
+#
+#   setup/setup-mac.sh core    Mac #1 only, once: creates the trinity-core Linux VM and starts
+#                              the portal, backend and database inside it, then the first admin.
+#   setup/setup-mac.sh node    Every Mac, Mac #1 included: installs the node-agent (which creates
+#                              the instances' VMs) and the trinity-jump account that ssh passes through.
+#
+# Order on Mac #1: core, then register the Mac in the portal (Admin › Macs), then node.
+# On Mac #2 and #3: register each in the portal, then node.
+# Both are safe to run again, for example to install a newer version of Trinity.
+
+set -euo pipefail
+
+trinity_folder="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+trinity_home="$HOME/.trinity"
+log_folder="$trinity_home/logs"
+launch_agents_folder="$HOME/Library/LaunchAgents"
+
+core_virtual_machine_name="trinity-core"
+core_virtual_machine_image="ghcr.io/cirruslabs/ubuntu:24.04"
+core_virtual_machine_cpu_cores=4
+core_virtual_machine_memory_in_megabytes=8192
+core_virtual_machine_disk_in_gigabytes=80
+# Saved by "core", so "node" on Mac #1 can suggest the backend address.
+core_address_file="$trinity_home/core-address"
+
+node_agent_folder="$trinity_home/node-agent"
+node_agent_port=7070
+jump_username="trinity-jump"
+jump_keys_command="/usr/local/libexec/trinity-ssh-jump-keys"
+jump_keys_settings="/etc/trinity/ssh-jump-keys.env"
+jump_sshd_settings="/etc/ssh/sshd_config.d/100-trinity-jump.conf"
+
+say() { printf '\n\033[1m==> %s\033[0m\n' "$*"; }
+note() { printf '    %s\n' "$*"; }
+warn() { printf '\n\033[33mWarning: %s\033[0m\n' "$*"; }
+fail() { printf '\n\033[31mError: %s\033[0m\n' "$*" >&2; exit 1; }
+
+# ask "Question" "default" → the answer, or the default when the answer is empty.
+ask() {
+    local question="$1" default="${2:-}" answer
+    if [ -n "$default" ]; then
+        read -r -p "$question [$default]: " answer
+    else
+        read -r -p "$question: " answer
+    fi
+    printf '%s' "${answer:-$default}"
+}
+
+ask_secret() {
+    local question="$1" answer
+    read -r -s -p "$question: " answer
+    printf '\n' >&2
+    printf '%s' "$answer"
+}
+
+# ── Shared: tools ────────────────────────────────────────────────────────────
+
+check_this_mac() {
+    [ "$(uname -s)" = "Darwin" ] || fail "This script is for macOS."
+    [ "$(uname -m)" = "arm64" ] || fail "Tart needs an Apple silicon Mac."
+    [ "$(id -u)" -ne 0 ] || fail "Run this as your normal user, not with sudo."
+}
+
+install_tools() {
+    if ! command -v brew >/dev/null; then
+        say "Installing Homebrew (it asks for your password)"
+        /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
+    fi
+    eval "$(/opt/homebrew/bin/brew shellenv)"
+
+    if ! command -v tart >/dev/null; then
+        say "Installing Tart"
+        brew install cirruslabs/cli/tart
+    fi
+    if ! command -v uv >/dev/null; then
+        say "Installing uv (runs the node-agent with its own Python)"
+        brew install uv
+    fi
+    mkdir -p "$log_folder" "$launch_agents_folder"
+}
+
+# Writes a launchd agent that starts at login and is restarted whenever it stops, then (re)starts it.
+# Arguments: label, working folder, log file, then the program and its arguments.
+install_launch_agent() {
+    local label="$1" working_folder="$2" log_file="$3"
+    shift 3
+    local plist_file="$launch_agents_folder/$label.plist" program_arguments=""
+    for argument in "$@"; do
+        program_arguments+="        <string>$argument</string>"$'\n'
+    done
+    cat > "$plist_file" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>$label</string>
+    <key>ProgramArguments</key>
+    <array>
+$program_arguments    </array>
+    <key>WorkingDirectory</key>
+    <string>$working_folder</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key>
+        <string>/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+    </dict>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>KeepAlive</key>
+    <true/>
+    <key>StandardOutPath</key>
+    <string>$log_file</string>
+    <key>StandardErrorPath</key>
+    <string>$log_file</string>
+</dict>
+</plist>
+EOF
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+    launchctl bootstrap "gui/$(id -u)" "$plist_file"
+}
+
+keep_this_mac_awake() {
+    say "Keeping this Mac awake and starting it again after a power cut (asks for your password)"
+    sudo pmset -a sleep 0 disksleep 0 autorestart 1
+}
+
+# ── core: the trinity-core VM with the central services ──────────────────────
+
+set_up_core() {
+    install_tools
+
+    say "About the first admin (the person who approves everyone else)"
+    local network_interface admin_email admin_name
+    admin_email="$(ask "Their email")"
+    admin_name="$(ask "Their full name")"
+    note "trinity-core joins the office network directly (bridged), so browsers and the other Macs reach it."
+    network_interface="$(ask "Network interface of this Mac to bridge to" "en0")"
+
+    if ! tart list --format json | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""; then
+        say "Creating the $core_virtual_machine_name VM (downloads Ubuntu the first time, several GB)"
+        tart clone "$core_virtual_machine_image" "$core_virtual_machine_name"
+        tart set "$core_virtual_machine_name" \
+            --cpu "$core_virtual_machine_cpu_cores" \
+            --memory "$core_virtual_machine_memory_in_megabytes" \
+            --disk-size "$core_virtual_machine_disk_in_gigabytes"
+    fi
+
+    say "Starting $core_virtual_machine_name, and again at every login"
+    install_launch_agent "com.trinity.core-vm" "$trinity_home" "$log_folder/core-vm.log" \
+        "$(command -v tart)" run "$core_virtual_machine_name" --no-graphics "--net-bridged=$network_interface"
+
+    say "Waiting for $core_virtual_machine_name to get an address on the office network"
+    local core_ip_address
+    # A bridged VM gets its address from the office network, so Tart finds it with ARP, not its own DHCP list.
+    core_ip_address="$(tart ip "$core_virtual_machine_name" --resolver arp --wait 300 \
+        || tart ip "$core_virtual_machine_name" --wait 60)" \
+        || fail "No address after 5 minutes. Check $log_folder/core-vm.log and the network interface name."
+    note "Address: $core_ip_address  (ask IT to reserve this address for it, so it never changes)"
+
+    say "Waiting for Tart's guest agent inside the VM (tart exec)"
+    for attempt in $(seq 1 40); do
+        tart exec "$core_virtual_machine_name" true 2>/dev/null && break
+        [ "$attempt" -eq 40 ] && fail "tart exec does not work in $core_virtual_machine_name, so the setup cannot continue."
+        sleep 3
+    done
+
+    say "Copying Trinity into the VM (/opt/trinity)"
+    # COPYFILE_DISABLE: no macOS ._ files in the copy. deploy/.env is never copied: the VM keeps its own.
+    COPYFILE_DISABLE=1 tar -C "$trinity_folder" -czf - \
+        --exclude node_modules --exclude .next --exclude .venv --exclude __pycache__ \
+        --exclude .pytest_cache --exclude .env \
+        backend frontend deploy db setup \
+        | tart exec -i "$core_virtual_machine_name" sudo bash -c 'mkdir -p /opt/trinity && tar -xzf - -C /opt/trinity'
+
+    say "Installing the services inside the VM"
+    tart exec "$core_virtual_machine_name" sudo bash /opt/trinity/setup/setup-core-services.sh \
+        --site-url "http://$core_ip_address" --admin-email "$admin_email" --admin-name "$admin_name"
+
+    printf 'http://%s\n' "$core_ip_address" > "$core_address_file"
+
+    local mac_ip_address
+    mac_ip_address="$(ipconfig getifaddr "$network_interface" || echo "<this Mac's address>")"
+    say "Done. Next steps:"
+    note "1. Open the invite link above, set a password and log in at http://$core_ip_address"
+    note "2. Admin › Macs › Register this Mac:"
+    note "     agent URL       http://$mac_ip_address:$node_agent_port"
+    note "     public address  $mac_ip_address"
+    note "     reserve at least 6 cores, 16 GB memory and 130 GB disk: trinity-core uses"
+    note "     $core_virtual_machine_cpu_cores cores, $((core_virtual_machine_memory_in_megabytes / 1024)) GB and $core_virtual_machine_disk_in_gigabytes GB of it."
+    note "3. Run: setup/setup-mac.sh node"
+}
+
+# ── node: the node-agent and the trinity-jump account ────────────────────────
+
+set_up_node() {
+    install_tools
+
+    say "Connecting this Mac to Trinity"
+    note "Register this Mac in the portal first (Admin › Macs). It shows the Mac's id and agent token once."
+    local backend_url node_id agent_token suggested_backend_url=""
+    [ -f "$core_address_file" ] && suggested_backend_url="$(cat "$core_address_file")"
+    backend_url="$(ask "Portal address, for example http://192.168.1.50" "$suggested_backend_url")"
+    backend_url="${backend_url%/}"
+    node_id="$(ask "This Mac's id")"
+    agent_token="$(ask_secret "This Mac's agent token (not shown while typing)")"
+
+    # The jump-keys address needs this Mac's id and token, so it checks both before anything is installed.
+    local check_status
+    check_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 \
+        --header "Authorization: Bearer $agent_token" \
+        "$backend_url/api/instances/ssh-jump-keys?node_id=$node_id")" || true
+    case "$check_status" in
+        200) note "The portal accepted this Mac's id and token." ;;
+        401) fail "The portal does not accept this id and token. Copy them again from Admin › Macs." ;;
+        *) fail "Could not reach the portal at $backend_url (answer: ${check_status:-none})." ;;
+    esac
+
+    install_node_agent "$backend_url" "$node_id" "$agent_token"
+    set_up_jump_account "$backend_url" "$node_id" "$agent_token"
+    keep_this_mac_awake
+
+    say "Done. Within a minute this Mac shows as online in Admin › Macs."
+    note "Keep this user logged in (System Settings › Users & Groups › Automatically log in as),"
+    note "because the node-agent and the VMs run in this user's session."
+    note "Node-agent log: $log_folder/node-agent.log"
+}
+
+install_node_agent() {
+    local backend_url="$1" node_id="$2" agent_token="$3"
+
+    say "Installing the node-agent in $node_agent_folder"
+    mkdir -p "$node_agent_folder"
+    rsync -a --delete --exclude .venv --exclude .env --exclude __pycache__ \
+        "$trinity_folder/node-agent/" "$node_agent_folder/"
+    (cd "$node_agent_folder" && uv sync --frozen --no-dev)
+
+    (
+        umask 077
+        cat > "$node_agent_folder/.env" <<EOF
+BACKEND_URL=$backend_url
+NODE_ID=$node_id
+AGENT_TOKEN=$agent_token
+EOF
+    )
+
+    say "Starting the node-agent, and again at every login"
+    install_launch_agent "com.trinity.node-agent" "$node_agent_folder" "$log_folder/node-agent.log" \
+        "$node_agent_folder/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "$node_agent_port"
+
+    for attempt in $(seq 1 20); do
+        if curl --fail --silent --output /dev/null --header "Authorization: Bearer $agent_token" \
+                "http://localhost:$node_agent_port/status"; then
+            note "The node-agent answers on port $node_agent_port."
+            return
+        fi
+        sleep 2
+    done
+    warn "The node-agent does not answer yet. See $log_folder/node-agent.log"
+}
+
+set_up_jump_account() {
+    local backend_url="$1" node_id="$2" agent_token="$3"
+
+    say "Setting up the $jump_username account that ssh passes through (asks for your password)"
+    note "It cannot log in or run anything: it only forwards each person to port 22 of their own running VMs."
+    note "Its keys come live from the portal, so new keys work at once and disabled people are locked out."
+
+    if ! id "$jump_username" >/dev/null 2>&1; then
+        sudo sysadminctl -addUser "$jump_username" -fullName "Trinity jump" \
+            -shell /usr/bin/false -password "$(openssl rand -hex 32)"
+        sudo dscl . -create "/Users/$jump_username" IsHidden 1
+    fi
+    # When Remote Login is limited to some users, this group lists them.
+    if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
+        sudo dseditgroup -o edit -a "$jump_username" -t user com.apple.access_ssh
+    fi
+
+    # Read by the keys command, which sshd runs as the jump user.
+    sudo mkdir -p "$(dirname "$jump_keys_settings")"
+    printf 'BACKEND_URL=%s\nNODE_ID=%s\nAGENT_TOKEN=%s\n' "$backend_url" "$node_id" "$agent_token" \
+        | sudo tee "$jump_keys_settings" >/dev/null
+    sudo chown "$jump_username:wheel" "$jump_keys_settings"
+    sudo chmod 400 "$jump_keys_settings"
+
+    # sshd only runs a keys command that root owns and nobody else can change.
+    sudo mkdir -p "$(dirname "$jump_keys_command")"
+    sudo tee "$jump_keys_command" >/dev/null <<EOF
+#!/bin/bash
+# Run by sshd when someone connects as $jump_username: prints the keys the portal allows on this Mac.
+[ "\${1:-}" = "$jump_username" ] || exit 0
+read_setting() { /usr/bin/sed -n "s/^\$1=//p" "$jump_keys_settings"; }
+exec /usr/bin/curl --fail --silent --show-error --max-time 5 \\
+    --header "Authorization: Bearer \$(read_setting AGENT_TOKEN)" \\
+    "\$(read_setting BACKEND_URL)/api/instances/ssh-jump-keys?node_id=\$(read_setting NODE_ID)"
+EOF
+    sudo chown root:wheel "$jump_keys_command"
+    sudo chmod 755 "$jump_keys_command"
+
+    grep -q "^Include /etc/ssh/sshd_config.d/\*" /etc/ssh/sshd_config \
+        || warn "/etc/ssh/sshd_config does not include sshd_config.d; add: Include /etc/ssh/sshd_config.d/*"
+
+    sudo tee "$jump_sshd_settings" >/dev/null <<EOF
+# Trinity: $jump_username may only forward connections, to the addresses its keys allow (see $jump_keys_command).
+Match User $jump_username
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand $jump_keys_command %u
+    AuthorizedKeysCommandUser $jump_username
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    PermitTTY no
+    X11Forwarding no
+    AllowAgentForwarding no
+    AllowTcpForwarding local
+    ForceCommand /usr/bin/false
+EOF
+    sudo chmod 644 "$jump_sshd_settings"
+
+    if ! sudo sshd -t; then
+        sudo rm -f "$jump_sshd_settings"
+        fail "sshd rejected the $jump_username settings, so they were removed again."
+    fi
+    # The rules must apply to the jump account only, never to anyone else who uses ssh on this Mac.
+    local jump_rules other_user_rules
+    jump_rules="$(sudo sshd -T -C "user=$jump_username,host=check,addr=127.0.0.1")"
+    other_user_rules="$(sudo sshd -T -C "user=$(id -un),host=check,addr=127.0.0.1")"
+    if ! grep -qi '^forcecommand /usr/bin/false' <<<"$jump_rules" \
+            || grep -qi '^forcecommand /usr/bin/false' <<<"$other_user_rules"; then
+        sudo rm -f "$jump_sshd_settings"
+        fail "The $jump_username settings did not apply as expected, so they were removed again."
+    fi
+
+    if ! sudo systemsetup -getremotelogin 2>/dev/null | grep -q "On"; then
+        sudo systemsetup -setremotelogin on 2>/dev/null \
+            || warn "Turn on Remote Login by hand: System Settings › General › Sharing › Remote Login."
+    fi
+}
+
+# ── Start ────────────────────────────────────────────────────────────────────
+
+check_this_mac
+case "${1:-}" in
+    core) set_up_core ;;
+    node) set_up_node ;;
+    *) fail "Usage: setup/setup-mac.sh core|node   (see the top of this file)" ;;
+esac
