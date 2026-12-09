@@ -22,6 +22,7 @@ from app.modules.instances.service import (
     SCHEDULED_CHECKS_JOB,
     START_INSTANCE_JOB,
     STOP_INSTANCE_JOB,
+    UPDATE_OPEN_PORTS_JOB,
     UPDATE_SSH_KEYS_JOB,
     InstanceService,
 )
@@ -100,6 +101,11 @@ def delete_instance(instance_id: str) -> None:
 @celery_app.task(name=UPDATE_SSH_KEYS_JOB)
 def update_ssh_keys(instance_id: str) -> None:
     run_instance_job(InstanceService.run_update_ssh_keys_job, instance_id)
+
+
+@celery_app.task(name=UPDATE_OPEN_PORTS_JOB)
+def update_open_ports(instance_id: str) -> None:
+    run_instance_job(InstanceService.run_update_open_ports_job, instance_id)
 
 
 @celery_app.task(name=SCHEDULED_CHECKS_JOB)

@@ -1,5 +1,5 @@
 """Database tables for instances (VMs), the base images they are created from, who they are shared with,
-and which of the owner's SSH keys may log in. Only this module uses them."""
+which of the owner's SSH keys may log in, and the ports opened in its firewall. Only this module uses them."""
 
 import uuid
 from datetime import UTC, datetime
@@ -104,3 +104,16 @@ class InstanceSshKey(CreatedAtColumn, Base):
     ssh_key_id: Mapped[uuid.UUID] = mapped_column(
         ForeignKey("ssh_keys.id", ondelete="CASCADE"), primary_key=True, index=True
     )
+
+
+class InstanceOpenPort(CreatedAtColumn, Base):
+    """A TCP port the owner opened in a bridged instance's firewall, so others on the network can reach it.
+    ssh (22) is always open and never listed."""
+
+    __tablename__ = "instance_open_ports"
+    __table_args__ = (CheckConstraint("port BETWEEN 1 AND 65535 AND port <> 22", name="port_allowed"),)
+
+    instance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), primary_key=True)
+    port: Mapped[int] = mapped_column(primary_key=True)
+    # What runs there, for example "web app". Optional.
+    name: Mapped[str | None]

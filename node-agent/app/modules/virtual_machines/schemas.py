@@ -46,6 +46,15 @@ class SshKeysReplacement(BaseModel):
     ssh_public_keys: list[str]
 
 
+class OpenPortsReplacement(BaseModel):
+    """The TCP ports the owner opened in a bridged VM's firewall, besides ssh (22), which is always open.
+
+    Checked strictly: each number is used inside a command in the VM.
+    """
+
+    ports: Annotated[list[Annotated[int, Field(ge=1, le=65535)]], Field(max_length=20)]
+
+
 class VirtualMachineDetails(BaseModel):
     name: str
     state: VirtualMachineState

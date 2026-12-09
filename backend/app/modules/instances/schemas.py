@@ -7,7 +7,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
-from app.modules.nodes.schemas import VirtualMachineCreationStep
+from app.modules.nodes.schemas import InstanceNetwork, VirtualMachineCreationStep
 from app.modules.users.schemas import EmailAddress
 
 
@@ -78,6 +78,22 @@ class InstanceShareResponse(BaseModel):
     created_at: datetime
 
 
+class InstanceOpenPortRequest(BaseModel):
+    """A TCP port to open in a bridged instance's firewall. ssh (22) is always open."""
+
+    port: Annotated[int, Field(ge=1, le=65535)]
+    # What runs there, for example "web app".
+    name: Annotated[str, StringConstraints(strip_whitespace=True, max_length=40)] | None = None
+
+
+class InstanceOpenPortResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    port: int
+    name: str | None
+    created_at: datetime
+
+
 class InstanceResponse(BaseModel):
     id: uuid.UUID
     name: str
@@ -90,6 +106,10 @@ class InstanceResponse(BaseModel):
     # The owner's SSH keys that may log in (people it is shared with use all of their own keys).
     ssh_keys: list[InstanceSshKeyResponse] = []
     node_name: str | None
+    # How its Mac connects instances: bridged (own address on the network), or private. Empty once the Mac is removed.
+    instance_network: InstanceNetwork | None = None
+    # TCP ports opened in its firewall (bridged only), besides ssh (22), which is always open.
+    open_ports: list[InstanceOpenPortResponse] = []
     image_name: str
     cpu_cores: int
     memory_in_gigabytes: int

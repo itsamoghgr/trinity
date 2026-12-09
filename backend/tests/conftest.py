@@ -148,6 +148,8 @@ class FakeNodeAgent:
         self.reports_while_creating: list[dict[str, Any]] = []
         # (Mac name, VM name) → the SSH keys that may log in, as last sent by create or replace.
         self.authorized_keys: dict[tuple[str, str], list[str]] = {}
+        # (Mac name, VM name) → the TCP ports open in the VM's firewall, as last sent.
+        self.open_ports: dict[tuple[str, str], list[int]] = {}
 
     def handle(self, node: Node, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
         """Returns the response body, or None for "404 not found"."""
@@ -174,6 +176,9 @@ class FakeNodeAgent:
             return {}
         if method == "PUT" and path_parts[-1] == "ssh-keys":
             self.authorized_keys[(node.name, path_parts[1])] = list(json["ssh_public_keys"])
+            return {}
+        if method == "PUT" and path_parts[-1] == "open-ports":
+            self.open_ports[(node.name, path_parts[1])] = list(json["ports"])
             return {}
         if path_parts[-1] == "start":
             virtual_machine.update(state="running", ip_address=FAKE_VIRTUAL_MACHINE_IP_ADDRESS)

@@ -1135,3 +1135,113 @@ async def test_jump_keys_only_let_in_the_keys_chosen_for_each_instance(
 
     assert work_laptop["public_key"] in response.text
     assert home_desktop["public_key"] not in response.text
+
+
+# ── Opening ports in a bridged instance's firewall ───────────────────────────
+
+
+async def make_bridged_node(make_node, database_session) -> Node:
+    node = await make_node()
+    node.instance_network = "bridged"
+    await database_session.commit()
+    return node
+
+
+def open_ports_url(instance_id) -> str:
+    return f"{INSTANCES_URL}/{instance_id}/open-ports"
+
+
+async def test_owner_opens_a_port_and_the_running_vm_gets_it(
+    client, employee, make_node, ubuntu_image, background_instance_service, fake_node_agent, queued_jobs,
+    database_session,
+):
+    node = await make_bridged_node(make_node, database_session)
+    node_name = node.name
+    await add_key_through_portal(client, employee, "work-laptop")
+    instance_id = await create_running_instance(client, employee, ubuntu_image, background_instance_service)
+    employee_headers = authorization_headers(employee)
+    queued_jobs.clear()
+
+    response = await client.post(open_ports_url(instance_id), json={"port": 8080, "name": " web app "}, headers=employee_headers)
+    await background_instance_service.run_update_open_ports_job(instance_id)
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["instance_network"] == "bridged"
+    assert [(open_port["port"], open_port["name"]) for open_port in body["open_ports"]] == [(8080, "web app")]
+    assert queued_jobs == [("instances.update_open_ports", instance_id)]
+    assert fake_node_agent.open_ports[(node_name, f"trinity-{instance_id}")] == [8080]
+
+    closed = await client.delete(f"{open_ports_url(instance_id)}/8080", headers=employee_headers)
+    await background_instance_service.run_update_open_ports_job(instance_id)
+
+    assert closed.status_code == 200
+    assert closed.json()["open_ports"] == []
+    assert fake_node_agent.open_ports[(node_name, f"trinity-{instance_id}")] == []
+
+
+async def test_ports_cannot_be_opened_on_a_private_mac(
+    client, employee, make_node, ubuntu_image, background_instance_service
+):
+    await make_node()
+    await add_key_through_portal(client, employee, "work-laptop")
+    instance_id = await create_running_instance(client, employee, ubuntu_image, background_instance_service)
+
+    response = await client.post(open_ports_url(instance_id), json={"port": 8080}, headers=authorization_headers(employee))
+
+    assert response.status_code == 409
+    assert "private network" in response.json()["detail"]
+
+
+async def test_ssh_and_a_port_opened_twice_are_refused(
+    client, employee, make_node, ubuntu_image, background_instance_service, database_session
+):
+    await make_bridged_node(make_node, database_session)
+    await add_key_through_portal(client, employee, "work-laptop")
+    instance_id = await create_running_instance(client, employee, ubuntu_image, background_instance_service)
+    employee_headers = authorization_headers(employee)
+
+    ssh = await client.post(open_ports_url(instance_id), json={"port": 22}, headers=employee_headers)
+    first = await client.post(open_ports_url(instance_id), json={"port": 3000}, headers=employee_headers)
+    second = await client.post(open_ports_url(instance_id), json={"port": 3000}, headers=employee_headers)
+    out_of_range = await client.post(open_ports_url(instance_id), json={"port": 70000}, headers=employee_headers)
+
+    assert (ssh.status_code, first.status_code, second.status_code, out_of_range.status_code) == (400, 200, 409, 422)
+
+
+async def test_people_it_is_shared_with_cannot_open_ports(
+    client, make_user, make_node, ubuntu_image, background_instance_service, database_session
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    await make_bridged_node(make_node, database_session)
+    await add_key_through_portal(client, owner, "work-laptop")
+    await add_key_through_portal(client, coworker, "their-laptop")
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    coworker_headers = authorization_headers(coworker)
+    await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "coworker@trinity.test"}, headers=authorization_headers(owner)
+    )
+
+    response = await client.post(open_ports_url(instance_id), json={"port": 8080}, headers=coworker_headers)
+
+    assert response.status_code == 404
+
+
+async def test_a_started_instance_gets_its_ports_again(
+    client, employee, make_node, ubuntu_image, background_instance_service, fake_node_agent, database_session
+):
+    node = await make_bridged_node(make_node, database_session)
+    node_name = node.name
+    await add_key_through_portal(client, employee, "work-laptop")
+    instance_id = await create_running_instance(client, employee, ubuntu_image, background_instance_service)
+    employee_headers = authorization_headers(employee)
+    await client.post(f"{INSTANCES_URL}/{instance_id}/stop", headers=employee_headers)
+    await background_instance_service.run_stop_job(instance_id)
+
+    # Opened while stopped: nothing is sent until it starts.
+    await client.post(open_ports_url(instance_id), json={"port": 5432, "name": "database"}, headers=employee_headers)
+    assert (node_name, f"trinity-{instance_id}") not in fake_node_agent.open_ports
+    await client.post(f"{INSTANCES_URL}/{instance_id}/start", headers=employee_headers)
+    await background_instance_service.run_start_job(instance_id)
+
+    assert fake_node_agent.open_ports[(node_name, f"trinity-{instance_id}")] == [5432]

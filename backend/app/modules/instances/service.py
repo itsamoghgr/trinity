@@ -15,11 +15,13 @@ from app.core.configuration import Settings
 from app.core.errors import ConflictError, InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
-from app.modules.instances.models import Instance, InstanceImage, InstanceShare
+from app.modules.instances.models import Instance, InstanceImage, InstanceOpenPort, InstanceShare
 from app.modules.instances.repository import InstanceRepository
 from app.modules.instances.schemas import (
     InstanceCreateRequest,
     InstanceImageResponse,
+    InstanceOpenPortRequest,
+    InstanceOpenPortResponse,
     InstanceResponse,
     InstanceShareRequest,
     InstanceShareResponse,
@@ -50,6 +52,11 @@ STOP_INSTANCE_JOB = "instances.stop_instance"
 DELETE_INSTANCE_JOB = "instances.delete_instance"
 SCHEDULED_CHECKS_JOB = "instances.run_scheduled_checks"
 UPDATE_SSH_KEYS_JOB = "instances.update_ssh_keys"
+UPDATE_OPEN_PORTS_JOB = "instances.update_open_ports"
+
+# The most TCP ports one instance may have open, besides ssh.
+MAXIMUM_OPEN_PORTS = 20
+SSH_PORT = 22
 
 logger = logging.getLogger(__name__)
 
@@ -116,6 +123,9 @@ class InstanceService:
         for share in shares:
             share_counts[share.instance_id] = share_counts.get(share.instance_id, 0) + 1
         chosen_keys = await self._chosen_ssh_keys_of([instance.id for instance in instances])
+        open_ports: dict[uuid.UUID, list[InstanceOpenPort]] = {}
+        for open_port in await self.instance_repository.list_open_ports([instance.id for instance in instances]):
+            open_ports.setdefault(open_port.instance_id, []).append(open_port)
         owner_names: dict[uuid.UUID, str] = {}
         for instance in instances:
             if instance.owner_user_id not in owner_names:
@@ -129,6 +139,7 @@ class InstanceService:
                 is_shared_with_me=instance.owner_user_id != acting_user.id and not everyone,
                 shared_with_count=share_counts.get(instance.id, 0),
                 ssh_keys=chosen_keys.get(instance.id, []),
+                open_ports=open_ports.get(instance.id, []),
             )
             for instance in instances
         ]
@@ -255,6 +266,7 @@ class InstanceService:
             instance, image, node,
             owner_full_name=acting_user.full_name, is_shared_with_me=False, shared_with_count=0,
             ssh_keys=chosen_ssh_keys,
+            open_ports=[],
         )
 
     async def start_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
@@ -341,6 +353,74 @@ class InstanceService:
             for instance_id in instance_ids_by_key[ssh_key.id]:
                 chosen_keys.setdefault(instance_id, []).append(ssh_key)
         return chosen_keys
+
+    # ── Ports in the firewall of a bridged instance ──────────────────────────
+
+    async def open_port(
+        self, instance_id: uuid.UUID, request: InstanceOpenPortRequest, acting_user: AuthenticatedUser
+    ) -> InstanceResponse:
+        """The owner (or an admin) opens a TCP port, so anyone on the office network can reach what runs there.
+        A running instance's firewall changes within seconds; a stopped one gets it when it starts."""
+        instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=True, lock=True)
+        await self._ensure_ports_can_change(instance)
+        if request.port == SSH_PORT:
+            raise InvalidRequestError("ssh (port 22) is always open.")
+        if len(await self.instance_repository.list_open_ports([instance.id])) >= MAXIMUM_OPEN_PORTS:
+            raise ConflictError(f"At most {MAXIMUM_OPEN_PORTS} ports can be open. Close one first.")
+        if await self.instance_repository.get_open_port(instance.id, request.port) is not None:
+            raise ConflictError(f"Port {request.port} is already open.")
+
+        open_port = await self.instance_repository.add_open_port(
+            InstanceOpenPort(instance_id=instance.id, port=request.port, name=request.name or None)
+        )
+        self._queue_open_ports_update(instance)
+        await self.audit_log_service.record(
+            acting_user, AuditAction.INSTANCE_PORT_OPENED, instance.id, instance.name,
+            {"port": open_port.port, "name": open_port.name},
+        )
+        return await self._to_response_with_lookups(instance, acting_user)
+
+    async def close_port(self, instance_id: uuid.UUID, port: int, acting_user: AuthenticatedUser) -> InstanceResponse:
+        instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=True, lock=True)
+        open_port = await self.instance_repository.get_open_port(instance.id, port)
+        if open_port is None:
+            raise NotFoundError(f"Port {port} is not open.")
+        details = {"port": open_port.port, "name": open_port.name}
+        await self.instance_repository.delete_open_port(open_port)
+        self._queue_open_ports_update(instance)
+        await self.audit_log_service.record(
+            acting_user, AuditAction.INSTANCE_PORT_CLOSED, instance.id, instance.name, details
+        )
+        return await self._to_response_with_lookups(instance, acting_user)
+
+    async def _ensure_ports_can_change(self, instance: Instance) -> None:
+        if instance.status in {InstanceStatus.DELETING, InstanceStatus.DELETED}:
+            raise ConflictError("This instance is being deleted.")
+        node = await self.node_service.get_node(instance.node_id) if instance.node_id else None
+        if node is None or node.instance_network != InstanceNetwork.BRIDGED:
+            raise ConflictError(
+                "This instance is on a private network inside its Mac, so others cannot reach its ports. "
+                "Reach an app from your own computer with the port-forward command under Connect › Web apps."
+            )
+
+    def _queue_open_ports_update(self, instance: Instance) -> None:
+        # A running VM's firewall changes straight away; a stopped one gets the ports when it starts.
+        if instance.status == InstanceStatus.RUNNING:
+            self.instance_repository.queue_job_after_commit(UPDATE_OPEN_PORTS_JOB, instance.id)
+
+    async def _send_open_ports_without_failing(self, instance: Instance, only_when_any: bool = False) -> None:
+        """To a bridged VM only: a private one has no firewall of its own. The VM works even if this fails;
+        the next port change, or start, retries."""
+        try:
+            node = await self.node_service.get_node(instance.node_id)
+            if node.instance_network != InstanceNetwork.BRIDGED:
+                return
+            ports = [open_port.port for open_port in await self.instance_repository.list_open_ports([instance.id])]
+            if only_when_any and not ports:
+                return
+            await self.node_service.replace_virtual_machine_open_ports(instance.node_id, instance.tart_vm_name, ports)
+        except Exception:
+            logger.exception("Could not update the open ports of %s", instance.tart_vm_name)
 
     # ── A Mac that is gone for good ──────────────────────────────────────────
 
@@ -473,6 +553,12 @@ class InstanceService:
         await self._send_ssh_keys_without_failing(instance)
 
 
+    async def run_update_open_ports_job(self, instance_id: uuid.UUID) -> None:
+        instance = await self.instance_repository.get_instance_by_id(instance_id)
+        if instance is None or instance.status != InstanceStatus.RUNNING:
+            return  # not running: it gets the ports when it starts
+        await self._send_open_ports_without_failing(instance)
+
     async def run_create_job(self, instance_id: uuid.UUID) -> None:
         async def create(instance: Instance) -> None:
             image = await self.instance_repository.get_image_by_id(instance.image_id)
@@ -496,6 +582,8 @@ class InstanceService:
             # Shared or unshared while it was being created: send the keys as they are now.
             if await self._keys_that_may_log_in(instance) != keys_sent:
                 await self._send_ssh_keys_without_failing(instance)
+            # Ports opened while it was being created.
+            await self._send_open_ports_without_failing(instance, only_when_any=True)
 
         await self._run_job(instance_id, InstanceStatus.PENDING, InstanceStatus.CREATING, create)
 
@@ -504,8 +592,9 @@ class InstanceService:
             await self.node_service.start_virtual_machine(instance.node_id, instance.tart_vm_name)
             details = await self._wait_for_state(instance, VirtualMachineState.RUNNING, START_OR_STOP_TIMEOUT)
             self._mark_running(instance, details)
-            # Sharing may have changed while it was stopped.
+            # Sharing, keys or ports may have changed while it was stopped.
             await self._send_ssh_keys_without_failing(instance)
+            await self._send_open_ports_without_failing(instance)
 
         await self._run_job(instance_id, InstanceStatus.STARTING, InstanceStatus.STARTING, start)
 
@@ -775,6 +864,7 @@ class InstanceService:
             is_shared_with_me=await self.instance_repository.get_share(instance.id, acting_user.id) is not None,
             shared_with_count=len(await self.instance_repository.list_shares([instance.id])),
             ssh_keys=(await self._chosen_ssh_keys_of([instance.id])).get(instance.id, []),
+            open_ports=await self.instance_repository.list_open_ports([instance.id]),
         )
 
     def _to_response(
@@ -786,6 +876,7 @@ class InstanceService:
         is_shared_with_me: bool,
         shared_with_count: int,
         ssh_keys: list[SshKeyResponse],
+        open_ports: list[InstanceOpenPort],
     ) -> InstanceResponse:
         ip_address = str(instance.ip_address) if instance.ip_address is not None else None
         ssh_command = ssh_username = ssh_jump_host = None
@@ -810,6 +901,8 @@ class InstanceService:
                 for ssh_key in ssh_keys
             ],
             node_name=node.name if node else None,
+            instance_network=node.instance_network if node else None,
+            open_ports=[InstanceOpenPortResponse.model_validate(open_port) for open_port in open_ports],
             image_name=image.name,
             cpu_cores=instance.cpu_cores,
             memory_in_gigabytes=instance.memory_in_gigabytes,

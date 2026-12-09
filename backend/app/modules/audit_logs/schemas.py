@@ -68,6 +68,9 @@ class AuditAction(StrEnum):
     INSTANCE_UNSHARED = "instance.unshared"
     # The owner (or an admin) changed which of the owner's SSH keys may log in.
     INSTANCE_SSH_KEYS_CHANGED = "instance.ssh_keys_changed"
+    # The owner (or an admin) opened or closed a TCP port in a bridged instance's firewall.
+    INSTANCE_PORT_OPENED = "instance.port_opened"
+    INSTANCE_PORT_CLOSED = "instance.port_closed"
     # Done by Trinity itself (no actor); details say why, for example {"reason": "expired"}.
     INSTANCE_AUTOMATICALLY_STOPPED = "instance.automatically_stopped"
     INSTANCE_AUTOMATICALLY_DELETED = "instance.automatically_deleted"

@@ -1,5 +1,5 @@
-"""Data access for instances: the instances, instance_images, instance_shares and instance_ssh_keys tables,
-and queuing background jobs.
+"""Data access for instances: the instances, instance_images, instance_shares, instance_ssh_keys and
+instance_open_ports tables, and queuing background jobs.
 
 Only InstanceService uses this repository.
 """
@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError
-from app.modules.instances.models import Instance, InstanceImage, InstanceShare, InstanceSshKey
+from app.modules.instances.models import Instance, InstanceImage, InstanceOpenPort, InstanceShare, InstanceSshKey
 
 JOBS_WAITING_FOR_COMMIT = "instance_jobs_waiting_for_commit"
 
@@ -134,6 +134,30 @@ class InstanceRepository:
             .returning(InstanceSshKey.instance_id)
         )
         return list(result.scalars())
+
+    # ── Ports opened in the firewall of bridged instances ────────────────────
+
+    async def list_open_ports(self, instance_ids: list[uuid.UUID]) -> list[InstanceOpenPort]:
+        if not instance_ids:
+            return []
+        query = (
+            select(InstanceOpenPort)
+            .where(InstanceOpenPort.instance_id.in_(instance_ids))
+            .order_by(InstanceOpenPort.port)
+        )
+        return list(await self.database_session.scalars(query))
+
+    async def get_open_port(self, instance_id: uuid.UUID, port: int) -> InstanceOpenPort | None:
+        return await self.database_session.get(InstanceOpenPort, (instance_id, port))
+
+    async def add_open_port(self, open_port: InstanceOpenPort) -> InstanceOpenPort:
+        self.database_session.add(open_port)
+        await self._save_changes(conflict_message=f"Port {open_port.port} is already open.")
+        return open_port
+
+    async def delete_open_port(self, open_port: InstanceOpenPort) -> None:
+        await self.database_session.delete(open_port)
+        await self.database_session.flush()
 
     async def get_usage_of_owner(self, owner_user_id: uuid.UUID) -> ResourceUsage:
         row = (

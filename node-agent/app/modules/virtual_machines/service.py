@@ -11,6 +11,7 @@ from app.core.errors import ConflictError, NotFoundError, TartCommandError
 from app.modules.virtual_machines.repository import VirtualMachineRepository
 from app.modules.virtual_machines.schemas import (
     CreationStep,
+    OpenPortsReplacement,
     SshKeysReplacement,
     VirtualMachineDetails,
     VirtualMachineSpecification,
@@ -70,6 +71,23 @@ cat > "$home_folder/.ssh/authorized_keys.new"
 chown "$user_name:$user_name" "$home_folder/.ssh/authorized_keys.new"
 chmod 600 "$home_folder/.ssh/authorized_keys.new"
 mv "$home_folder/.ssh/authorized_keys.new" "$home_folder/.ssh/authorized_keys"
+"""
+
+
+# Runs inside a running bridged VM as root: the arguments are the TCP ports the portal wants open.
+# Rules the portal added carry the comment "trinity-portal"; they are removed first (highest number first,
+# so the numbers of the others stay right), then the wanted ones are added. Rules someone added by hand,
+# and ssh (22), are left alone. A VM without ufw (created while its Mac was private) has no firewall to change.
+OPEN_PORTS_INSIDE_VIRTUAL_MACHINE = r"""
+set -eu
+command -v ufw >/dev/null 2>&1 || exit 0
+ufw status numbered \
+    | sed -n 's/^\[ *\([0-9][0-9]*\)\].*# trinity-portal$/\1/p' \
+    | sort -rn \
+    | while read -r rule_number; do ufw --force delete "$rule_number" >/dev/null; done
+for port in "$@"; do
+    ufw allow "$port/tcp" comment trinity-portal >/dev/null
+done
 """
 
 
@@ -159,6 +177,15 @@ class VirtualMachineService:
         authorized_keys = "\n".join(replacement.ssh_public_keys) + "\n"
         command = ["sudo", "sh", "-c", REPLACE_SSH_KEYS_INSIDE_VIRTUAL_MACHINE, "trinity-keys", replacement.username]
         await self.virtual_machine_repository.run_inside(name, command, authorized_keys)
+
+    async def replace_open_ports(self, name: str, replacement: OpenPortsReplacement) -> None:
+        """The owner opened or closed a port: the VM's firewall gets the new list while it keeps running."""
+        existing_names = await self.virtual_machine_repository.list_virtual_machines()
+        if name not in existing_names:
+            raise NotFoundError(f"No VM named {name} on this Mac.")
+        ports = [str(port) for port in sorted(set(replacement.ports)) if port != 22]
+        command = ["sudo", "sh", "-c", OPEN_PORTS_INSIDE_VIRTUAL_MACHINE, "trinity-ports", *ports]
+        await self.virtual_machine_repository.run_inside(name, command, "")
 
     async def _create_in_background(self, specification: VirtualMachineSpecification) -> None:
         name = specification.name

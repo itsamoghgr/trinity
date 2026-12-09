@@ -280,6 +280,13 @@ class NodeService:
             node, virtual_machine_name, {"username": username, "ssh_public_keys": ssh_public_keys}
         )
 
+    async def replace_virtual_machine_open_ports(
+        self, node_id: uuid.UUID, virtual_machine_name: str, ports: list[int]
+    ) -> None:
+        """The TCP ports open in a running bridged VM's firewall, besides ssh."""
+        node = await self._get_node_or_raise(node_id)
+        await self.node_repository.replace_open_ports(node, virtual_machine_name, ports)
+
     async def get_virtual_machine(self, node_id: uuid.UUID, virtual_machine_name: str) -> VirtualMachineDetails:
         node = await self._get_node_or_raise(node_id)
         response = await self.node_repository.get_virtual_machine(node, virtual_machine_name)

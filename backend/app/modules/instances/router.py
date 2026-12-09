@@ -10,6 +10,7 @@ from app.modules.instances.dependencies import get_instance_service
 from app.modules.instances.schemas import (
     InstanceCreateRequest,
     InstanceImageResponse,
+    InstanceOpenPortRequest,
     InstanceResponse,
     InstanceShareRequest,
     InstanceShareResponse,
@@ -97,6 +98,27 @@ async def change_ssh_keys(
 ):
     """Which of the owner's SSH keys may log in. A running VM gets them within seconds; a stopped one when it starts."""
     return await instance_service.change_ssh_keys(instance_id, request, current_user)
+
+
+# ── Ports in the firewall of a bridged instance ──────────────────────────────
+
+
+@router.post("/instances/{instance_id}/open-ports", response_model=InstanceResponse)
+async def open_port(
+    instance_id: uuid.UUID,
+    request: InstanceOpenPortRequest,
+    current_user: CurrentUser,
+    instance_service: InstanceServiceDependency,
+):
+    """Opens a TCP port, so anyone on the office network can reach what runs there. Only on a bridged Mac."""
+    return await instance_service.open_port(instance_id, request, current_user)
+
+
+@router.delete("/instances/{instance_id}/open-ports/{port}", response_model=InstanceResponse)
+async def close_port(
+    instance_id: uuid.UUID, port: int, current_user: CurrentUser, instance_service: InstanceServiceDependency
+):
+    return await instance_service.close_port(instance_id, port, current_user)
 
 
 # ── Sharing: the owner lets co-workers log in over SSH ───────────────────────

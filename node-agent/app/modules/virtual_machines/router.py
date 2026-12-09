@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, status
 from app.core.authentication import require_agent_token
 from app.modules.virtual_machines.dependencies import get_virtual_machine_service
 from app.modules.virtual_machines.schemas import (
+    OpenPortsReplacement,
     SshKeysReplacement,
     VirtualMachineDetails,
     VirtualMachineName,
@@ -47,6 +48,14 @@ async def replace_ssh_keys(
 ) -> None:
     """Replaces who may log in to a running VM (the owner and the people it is shared with)."""
     await virtual_machine_service.replace_ssh_keys(name, replacement)
+
+
+@router.put("/{name}/open-ports", status_code=status.HTTP_204_NO_CONTENT)
+async def replace_open_ports(
+    name: VirtualMachineName, replacement: OpenPortsReplacement, virtual_machine_service: VirtualMachineServiceDependency
+) -> None:
+    """Replaces the ports the portal opened in a running bridged VM's firewall (ssh stays open)."""
+    await virtual_machine_service.replace_open_ports(name, replacement)
 
 
 @router.delete("/{name}", status_code=status.HTTP_204_NO_CONTENT)
