@@ -21,6 +21,7 @@ const PAGE_TITLES: Record<string, string> = {
   "ssh-keys": "SSH keys",
   security: "Security",
   appearance: "Appearance",
+  users: "Users",
 }
 
 type Crumb = { title: string; href: string }

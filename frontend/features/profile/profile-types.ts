@@ -2,6 +2,20 @@
 
 export type UserStatus = "invited" | "active" | "disabled"
 
+/** Every permission that exists (backend/app/modules/roles/schemas.py, PermissionKey). */
+export type PermissionKey =
+  | "instances.create"
+  | "instances.view_all"
+  | "instances.manage_all"
+  | "instance_images.manage"
+  | "access_requests.review"
+  | "users.view"
+  | "users.manage"
+  | "roles.manage"
+  | "quotas.manage"
+  | "nodes.view"
+  | "nodes.manage"
+
 export type MyProfile = {
   id: string
   email: string
@@ -13,7 +27,7 @@ export type MyProfile = {
   disabled_at: string | null
   created_at: string
   updated_at: string
-  permission_keys: string[]
+  permission_keys: PermissionKey[]
 }
 
 export type QuotaValues = {

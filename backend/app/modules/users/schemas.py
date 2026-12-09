@@ -10,6 +10,10 @@ from app.modules.roles.schemas import PermissionKey
 from app.modules.users.models import PermissionOverrideEffect, UserStatus
 
 FullName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+# A simple shape check only; the invite link is what proves the address is real.
+EmailAddress = Annotated[
+    str, StringConstraints(strip_whitespace=True, to_lower=True, max_length=320, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+]
 NotNegativeNumber = Annotated[int, Field(ge=0)]
 
 
@@ -47,6 +51,12 @@ class MyProfileResponse(UserResponse):
 
 class MyProfileUpdateRequest(BaseModel):
     full_name: FullName
+
+
+class UserInviteRequest(BaseModel):
+    email: EmailAddress
+    full_name: FullName
+    role_id: uuid.UUID
 
 
 class UserRoleUpdateRequest(BaseModel):

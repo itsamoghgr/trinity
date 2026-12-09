@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { HouseIcon, ServerIcon, SettingsIcon, type LucideIcon } from "lucide-react"
+import { HouseIcon, ServerIcon, SettingsIcon, UsersIcon, type LucideIcon } from "lucide-react"
 
 import {
   Sidebar,
@@ -10,15 +10,19 @@ import {
   SidebarFooter,
   SidebarGroup,
   SidebarGroupContent,
+  SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar"
+import { useMyProfile } from "@/features/profile/profile-hooks"
+import type { PermissionKey } from "@/features/profile/profile-types"
 import { UserMenu } from "@/features/session/components/user-menu"
 
 type NavigationItem = { title: string; href: string; icon: LucideIcon }
+type AdminNavigationItem = NavigationItem & { permissionKey: PermissionKey }
 
 const NAVIGATION_ITEMS: NavigationItem[] = [
   { title: "Home", href: "/", icon: HouseIcon },
@@ -26,12 +30,38 @@ const NAVIGATION_ITEMS: NavigationItem[] = [
   { title: "Settings", href: "/settings", icon: SettingsIcon },
 ]
 
+/** Shown only to people with the permission; the Admin group is hidden when none are left. */
+const ADMIN_NAVIGATION_ITEMS: AdminNavigationItem[] = [
+  { title: "Users", href: "/admin/users", icon: UsersIcon, permissionKey: "users.view" },
+]
+
 function isCurrentPage(pathname: string, href: string): boolean {
   return href === "/" ? pathname === "/" : pathname === href || pathname.startsWith(`${href}/`)
 }
 
+function NavigationLinks({ items, pathname }: { items: NavigationItem[]; pathname: string }) {
+  return (
+    <SidebarMenu>
+      {items.map((item) => (
+        <SidebarMenuItem key={item.href}>
+          <SidebarMenuButton asChild isActive={isCurrentPage(pathname, item.href)} tooltip={item.title}>
+            <Link href={item.href}>
+              <item.icon />
+              <span>{item.title}</span>
+            </Link>
+          </SidebarMenuButton>
+        </SidebarMenuItem>
+      ))}
+    </SidebarMenu>
+  )
+}
+
 export function AppSidebar() {
   const pathname = usePathname()
+  const { data: myProfile } = useMyProfile()
+  const allowedAdminItems = ADMIN_NAVIGATION_ITEMS.filter((item) =>
+    myProfile?.permission_keys.includes(item.permissionKey)
+  )
 
   return (
     <Sidebar collapsible="icon">
@@ -56,20 +86,17 @@ export function AppSidebar() {
       <SidebarContent>
         <SidebarGroup>
           <SidebarGroupContent>
-            <SidebarMenu>
-              {NAVIGATION_ITEMS.map((item) => (
-                <SidebarMenuItem key={item.href}>
-                  <SidebarMenuButton asChild isActive={isCurrentPage(pathname, item.href)} tooltip={item.title}>
-                    <Link href={item.href}>
-                      <item.icon />
-                      <span>{item.title}</span>
-                    </Link>
-                  </SidebarMenuButton>
-                </SidebarMenuItem>
-              ))}
-            </SidebarMenu>
+            <NavigationLinks items={NAVIGATION_ITEMS} pathname={pathname} />
           </SidebarGroupContent>
         </SidebarGroup>
+        {allowedAdminItems.length > 0 ? (
+          <SidebarGroup>
+            <SidebarGroupLabel>Admin</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <NavigationLinks items={allowedAdminItems} pathname={pathname} />
+            </SidebarGroupContent>
+          </SidebarGroup>
+        ) : null}
       </SidebarContent>
       <SidebarFooter>
         <UserMenu />

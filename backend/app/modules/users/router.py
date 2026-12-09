@@ -3,7 +3,7 @@
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, status
 
 from app.modules.roles.schemas import PermissionKey
 from app.modules.users.dependencies import (
@@ -20,6 +20,7 @@ from app.modules.users.schemas import (
     MyProfileUpdateRequest,
     PermissionOverridesReplaceRequest,
     QuotaOverrideValues,
+    UserInviteRequest,
     UserQuotaResponse,
     UserResponse,
     UserRoleUpdateRequest,
@@ -64,6 +65,13 @@ async def get_my_quota(current_user: CurrentUser, user_service: UserServiceDepen
 @router.get("", response_model=list[UserResponse])
 async def list_users(user_viewer: UserViewer, user_service: UserServiceDependency):
     return await user_service.list_users()
+
+
+@router.post("", response_model=InviteLinkResponse, status_code=status.HTTP_201_CREATED)
+async def invite_user(request: UserInviteRequest, user_manager: UserManager, user_service: UserServiceDependency):
+    return await user_service.create_invited_user(
+        request.email, request.full_name, request.role_id, invited_by=user_manager
+    )
 
 
 @router.get("/{user_id}", response_model=UserResponse)

@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSession } from "@/features/session/session-hooks"
 
 import { fetchMyProfile, fetchMyQuota, updateMyFullName } from "./profile-api"
+import type { PermissionKey } from "./profile-types"
 
 const profileQueryKeys = {
   myProfile: ["profile", "me"] as const,
@@ -18,6 +19,15 @@ export function useMyProfile() {
     queryFn: fetchMyProfile,
     enabled: session.status === "signed-in",
   })
+}
+
+/**
+ * Whether I may do something, for showing or hiding pages and buttons.
+ * Only for a tidy screen: the backend checks every request again.
+ */
+export function useHasPermission(permissionKey: PermissionKey): boolean {
+  const { data: profile } = useMyProfile()
+  return profile?.permission_keys.includes(permissionKey) ?? false
 }
 
 export function useMyQuota() {
