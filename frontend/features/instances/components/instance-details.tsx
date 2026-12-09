@@ -40,6 +40,7 @@ import {
 import type { Instance } from "../instance-types"
 import { describeHowInstanceIsReached, InstanceConnectionDetails } from "./instance-connection-details"
 import { DeleteInstanceDialog } from "./delete-instance-dialog"
+import { InstanceNetworkCard } from "./instance-network-card"
 import { describeCreationStep, InstanceProgress } from "./instance-progress"
 import { InstanceSshKeyPicker } from "./instance-ssh-key-picker"
 import { InstanceStatusBadge } from "./instance-status-badge"
@@ -52,8 +53,8 @@ function formatDateTime(timestamp: string | null): string {
 }
 
 /**
- * Everything about one instance on its own page: status and actions, how to connect, its details,
- * which SSH keys may log in, and who it is shared with. Refreshes by itself while it is changing.
+ * Everything about one instance on its own page: status and actions, how to connect, which ports others
+ * can reach, its details, which SSH keys may log in, and who it is shared with. Refreshes by itself while it is changing.
  */
 export function InstanceDetails({ instanceId }: { instanceId: string }) {
   const { data: instance, isPending, error } = useInstance(instanceId)
@@ -92,6 +93,7 @@ export function InstanceDetails({ instanceId }: { instanceId: string }) {
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="flex min-w-0 flex-col gap-6">
           <ConnectCard instance={instance} />
+          <InstanceNetworkCard instance={instance} />
           <SshKeysCard instance={instance} />
         </div>
         <div className="flex min-w-0 flex-col gap-6">

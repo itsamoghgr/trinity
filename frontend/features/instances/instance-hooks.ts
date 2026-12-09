@@ -9,6 +9,7 @@ import { ApiError } from "@/lib/api-client"
 
 import {
   changeInstanceSshKeys,
+  closeInstancePort,
   createInstance,
   deleteInstance,
   fetchEveryonesInstances,
@@ -16,6 +17,7 @@ import {
   fetchInstanceImages,
   fetchInstanceShares,
   fetchMyInstances,
+  openInstancePort,
   shareInstance,
   startInstance,
   stopInstance,
@@ -123,6 +125,8 @@ export function useInstancePermissions(instance: Instance) {
     canDelete: mayChange && !isGoingAway,
     canShare: mayChange && !isGoingAway,
     canChangeSshKeys: mayChange && !isGoingAway,
+    /** Ports can only be opened on a Mac where instances have their own address. */
+    canChangePorts: mayChange && !isGoingAway && instance.instance_network === "bridged",
     /** Shared with me, and not mine to change: I can only leave it. */
     canOnlyLeave: instance.is_shared_with_me && !mayChange,
   }
@@ -214,6 +218,14 @@ export function useDeleteInstance() {
 
 export function useChangeInstanceSshKeys() {
   return useMutation({ mutationFn: changeInstanceSshKeys, onSuccess: useShowUpdatedInstance() })
+}
+
+export function useOpenInstancePort() {
+  return useMutation({ mutationFn: openInstancePort, onSuccess: useShowUpdatedInstance() })
+}
+
+export function useCloseInstancePort() {
+  return useMutation({ mutationFn: closeInstancePort, onSuccess: useShowUpdatedInstance() })
 }
 
 /** Who an instance is shared with. Only loads while it is wanted (the share dialog is open, or its page). */

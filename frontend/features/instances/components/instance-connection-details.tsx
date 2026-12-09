@@ -120,12 +120,10 @@ export function InstanceConnectionDetails({ instance }: { instance: Instance }) 
           <>
             <p className="text-sm text-muted-foreground">
               Anyone on the office network can open an app running in this instance. Its firewall lets in
-              only ssh until you open the app&apos;s port, so run this inside the instance (with your
-              app&apos;s port):
+              only ssh until you open the app&apos;s port under <span className="font-medium">Network</span>{" "}
+              on the instance&apos;s page. Then the app is at:
             </p>
-            <CommandBlock label="open a port (inside the instance)" text={`sudo ufw allow ${EXAMPLE_APP_PORT}`} />
-            <CommandBlock label="the app's address" text={`http://${ipAddress}:${EXAMPLE_APP_PORT}`} />
-            <CommandBlock label="close the port again" text={`sudo ufw delete allow ${EXAMPLE_APP_PORT}`} />
+            <CommandBlock label="the app's address (with your app's port)" text={`http://${ipAddress}:${EXAMPLE_APP_PORT}`} />
             <p className="text-xs text-muted-foreground">
               The app must listen on all addresses (0.0.0.0), not only on localhost.
             </p>

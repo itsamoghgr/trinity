@@ -49,6 +49,26 @@ export function changeInstanceSshKeys({
   })
 }
 
+/** Opens a TCP port in a bridged instance's firewall; a running instance changes within seconds. */
+export function openInstancePort({
+  instanceId,
+  port,
+  name,
+}: {
+  instanceId: string
+  port: number
+  name: string
+}): Promise<Instance> {
+  return callBackend<Instance>(`/api/instances/${instanceId}/open-ports`, {
+    method: "POST",
+    body: { port, name: name.trim() === "" ? null : name.trim() },
+  })
+}
+
+export function closeInstancePort({ instanceId, port }: { instanceId: string; port: number }): Promise<Instance> {
+  return callBackend<Instance>(`/api/instances/${instanceId}/open-ports/${port}`, { method: "DELETE" })
+}
+
 export function fetchInstanceShares(instanceId: string): Promise<InstanceShare[]> {
   return callBackend<InstanceShare[]>(`/api/instances/${instanceId}/shares`)
 }

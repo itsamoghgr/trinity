@@ -33,6 +33,14 @@ export type InstanceSshKey = {
   fingerprint: string
 }
 
+/** A TCP port opened in a bridged instance's firewall (backend: InstanceOpenPortResponse). ssh (22) is never listed. */
+export type InstanceOpenPort = {
+  port: number
+  /** What runs there, for example "web app". */
+  name: string | null
+  created_at: string
+}
+
 export type Instance = {
   id: string
   name: string
@@ -45,6 +53,10 @@ export type Instance = {
   /** The owner's keys that may log in. People it is shared with use all of their own keys. */
   ssh_keys: InstanceSshKey[]
   node_name: string | null
+  /** bridged: it has its own address on the office network; private: only inside its Mac. Empty once the Mac is removed. */
+  instance_network: "bridged" | "private" | null
+  /** Ports others on the network may reach, besides ssh (22). Only on a bridged Mac. */
+  open_ports: InstanceOpenPort[]
   image_name: string
   cpu_cores: number
   memory_in_gigabytes: number

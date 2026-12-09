@@ -30,6 +30,8 @@ export type AuditAction =
   | "instance.shared"
   | "instance.unshared"
   | "instance.ssh_keys_changed"
+  | "instance.port_opened"
+  | "instance.port_closed"
   | "instance.automatically_stopped"
   | "instance.automatically_deleted"
   | "instance.automatically_failed"
