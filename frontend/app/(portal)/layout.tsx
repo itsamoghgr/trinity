@@ -9,9 +9,11 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
       <SidebarProvider>
         <AppSidebar />
         <SidebarInset>
-          {/* Stays at the top while the page scrolls, so the breadcrumb and sidebar button are always there. */}
-          <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 px-4 backdrop-blur-xl supports-[backdrop-filter]:bg-background/40">
-            <SidebarTrigger />
+          {/* A floating glass bar, level with the side bar, that stays at the top while the page scrolls,
+              so the breadcrumb and side bar button are always there. */}
+          <header className="sticky top-2 z-10 mx-2 mt-2 flex h-12 shrink-0 items-center gap-3 rounded-3xl bg-card px-2 pr-5 glass-surface sm:mx-4 lg:mx-6">
+            <SidebarTrigger className="rounded-2xl" />
+            <span aria-hidden className="h-5 w-px bg-border" />
             <PageBreadcrumb />
           </header>
           {/* Comes into focus after the lights, once, when the portal opens: the layout stays while moving between pages. */}
