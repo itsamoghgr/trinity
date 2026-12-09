@@ -50,10 +50,10 @@
 }
 
 :root {
-    /* Red and white: Trinity red for actions, white glass over a near-white page with soft red light. */
-    --background: #fbfafa;
+    /* Trinity red for actions; white glass cards on a plain light grey page. */
+    --background: #f5f5f7;
     --foreground: #1d1d1f;
-    --card: rgb(255 255 255 / 58%);
+    --card: rgb(255 255 255 / 78%);
     --card-foreground: #1d1d1f;
     --popover: rgb(255 255 255 / 86%);
     --popover-foreground: #1d1d1f;
@@ -87,9 +87,10 @@
     /* Glass: the bright top edge, the edge around it, the shadow under it, and the red light behind. */
     --glass-highlight: rgb(255 255 255 / 90%);
     --glass-edge: rgb(255 255 255 / 75%);
-    --glass-shadow: rgb(60 30 30 / 24%);
-    --light-strong: rgb(200 49 42 / 26%);
-    --light-soft: rgb(229 72 61 / 18%);
+    --glass-shadow: rgb(0 0 0 / 14%);
+    /* No coloured light behind the page in light mode: it looked unprofessional. Dark mode keeps a faint glow. */
+    --light-strong: transparent;
+    --light-soft: transparent;
     --running: #1a8a4a;
 }
 
