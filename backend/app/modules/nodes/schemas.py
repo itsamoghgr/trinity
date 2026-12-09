@@ -3,12 +3,13 @@
 Other modules may use these shapes; they never use this module's models or repository.
 """
 
+import ipaddress
 import uuid
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
 
-from pydantic import AnyHttpUrl, BaseModel, BeforeValidator, Field, StringConstraints
+from pydantic import AfterValidator, AnyHttpUrl, BaseModel, BeforeValidator, Field, StringConstraints
 
 
 def trim_and_lowercase(value: object) -> object:
@@ -19,6 +20,31 @@ def trim_and_lowercase(value: object) -> object:
 NodeName = Annotated[str, BeforeValidator(trim_and_lowercase), StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,49}$")]
 NotNegativeNumber = Annotated[int, Field(ge=0)]
 Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
+def is_only_reachable_from_the_mac_itself(address: str) -> bool:
+    """localhost, 127.0.0.1 and the like: on anyone else's computer they mean that computer, not the Mac."""
+    host = address.strip().lower().rstrip(".")
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        parsed_address = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return parsed_address.is_loopback or parsed_address.is_unspecified
+
+
+def refuse_address_of_the_mac_itself(address: str) -> str:
+    if is_only_reachable_from_the_mac_itself(address):
+        raise ValueError(
+            "this address only works on the Mac itself. Use its address on the office network, "
+            "for example 172.26.194.40, so others can reach its instances."
+        )
+    return address
+
+
+# The address people's computers use to reach the Mac (for ssh through its trinity-jump account).
+PublicAddress = Annotated[Address, AfterValidator(refuse_address_of_the_mac_itself)]
 
 
 class NodeStatus(StrEnum):
@@ -59,7 +85,7 @@ class VirtualMachineCreationStep(StrEnum):
 class NodeRegistrationRequest(BaseModel):
     name: NodeName
     agent_url: AnyHttpUrl
-    public_address: Address
+    public_address: PublicAddress
     reserved_cpu_cores: NotNegativeNumber = 2
     reserved_memory_in_gigabytes: NotNegativeNumber = 8
     reserved_disk_in_gigabytes: NotNegativeNumber = 50
@@ -70,7 +96,7 @@ class NodeUpdateRequest(BaseModel):
 
     name: NodeName | None = None
     agent_url: AnyHttpUrl | None = None
-    public_address: Address | None = None
+    public_address: PublicAddress | None = None
     reserved_cpu_cores: NotNegativeNumber | None = None
     reserved_memory_in_gigabytes: NotNegativeNumber | None = None
     reserved_disk_in_gigabytes: NotNegativeNumber | None = None

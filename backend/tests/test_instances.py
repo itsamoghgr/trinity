@@ -697,6 +697,38 @@ async def test_a_loopback_address_is_never_followed(client):
     assert heartbeat.json()["agent_url"] == "http://192.168.1.22:7070"
 
 
+
+async def test_an_address_that_only_works_on_the_mac_itself_is_refused(client, admin, make_node):
+    node = await make_node()
+    node_id, admin_headers = node.id, authorization_headers(admin)
+
+    for address in ["localhost", "127.0.0.1", "LOCALHOST", "0.0.0.0", "::1"]:
+        registered = await client.post(
+            "/api/nodes",
+            json={"name": "mac-studio-9", "agent_url": "http://192.168.1.9:7070", "public_address": address},
+            headers=admin_headers,
+        )
+        joined = await client.post("/api/nodes/join", json={**join_request(), "public_address": address})
+        edited = await client.patch(f"/api/nodes/{node_id}", json={"public_address": address}, headers=admin_headers)
+        assert (registered.status_code, joined.status_code, edited.status_code) == (422, 422, 422), address
+    assert "only works on the Mac itself" in registered.json()["detail"][0]["msg"]
+
+
+async def test_a_localhost_address_from_before_is_replaced_by_the_real_one(client, make_node, database_session):
+    node = await make_node()
+    node.public_address = "localhost"
+    await database_session.commit()
+
+    response = await client.post(
+        f"/api/nodes/{node.id}/heartbeat",
+        json=heartbeat_from("172.26.194.76"),
+        headers={"Authorization": f"Bearer {node.agent_token}"},
+    )
+
+    assert response.json()["public_address"] == "172.26.194.76"
+    # The agent URL was a host name an admin typed in, so it is kept.
+    assert response.json()["agent_url"] == "http://mac-studio-1.test:7070"
+
 # ── Removing a Mac ───────────────────────────────────────────────────────────
 
 

@@ -30,6 +30,7 @@ from app.modules.nodes.schemas import (
     VirtualMachineDetails,
     VirtualMachineSpecification,
     VirtualMachineState,
+    is_only_reachable_from_the_mac_itself,
 )
 
 # Agents send a heartbeat every 30 seconds; after 3 missed ones the Mac counts as offline.
@@ -170,7 +171,8 @@ class NodeService:
     async def _follow_reported_address(self, node: Node, reported_address: str) -> None:
         """Keeps the agent URL and the ssh address current when the Mac's IP address changes (a new DHCP lease).
 
-        Only addresses given as an IP address follow; a host name an admin typed in is kept as it is.
+        Only addresses given as an IP address follow; a host name an admin typed in is kept as it is,
+        except one that only works on the Mac itself (localhost), which the real address replaces.
         Addresses the other Macs cannot use (this Mac's loopback, for example while developing) are ignored.
         """
         try:
@@ -185,7 +187,7 @@ class NodeService:
         if self._is_ip_address(agent_url.hostname or ""):
             port = f":{agent_url.port}" if agent_url.port else ""
             node.agent_url = f"{agent_url.scheme}://{address}{port}"
-        if self._is_ip_address(node.public_address):
+        if self._is_ip_address(node.public_address) or is_only_reachable_from_the_mac_itself(node.public_address):
             node.public_address = str(address)
 
         values_after = {"agent_url": node.agent_url, "public_address": node.public_address}
