@@ -24,6 +24,7 @@ class NodeStatusService:
             total_disk_in_gigabytes=self.node_status_repository.read_disk_in_bytes() // BYTES_PER_GIGABYTE,
             agent_version=AGENT_VERSION,
             address=self.node_status_repository.find_own_address(),
+            instance_network=self.node_status_repository.read_instance_network(),
         )
 
     async def send_heartbeats_forever(self) -> None:

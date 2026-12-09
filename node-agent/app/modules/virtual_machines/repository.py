@@ -25,13 +25,19 @@ COMMAND_TIMEOUT_IN_SECONDS = 120
 # Tart shows download progress as a number with a percent sign, for example "47%" or "47.5%".
 PERCENT_PATTERN = re.compile(rb"(\d{1,3})(?:\.\d+)?%")
 OUTPUT_KEPT_FOR_ERRORS_IN_BYTES = 2000
+# Runs inside a VM: prints its first IPv4 address on a real network (not 127.0.0.1).
+FIND_ADDRESS_INSIDE_VIRTUAL_MACHINE = "ip -4 -o address show scope global | awk '{ print $4 }' | cut -d/ -f1 | head -n 1"
 
 
 class VirtualMachineRepository:
     def __init__(self, settings: Settings) -> None:
         self.tart_command = settings.tart_command
         self.tart_run_arguments = settings.tart_run_arguments
+        self.bridged_network_interface = settings.bridged_network_interface.strip()
         self.log_folder = settings.virtual_machine_log_folder
+
+    def uses_bridged_network(self) -> bool:
+        return self.bridged_network_interface != ""
 
     async def list_virtual_machines(self) -> dict[str, str]:
         """Name → "running" or "stopped", for every VM Tart has on this Mac."""
@@ -93,8 +99,11 @@ class VirtualMachineRepository:
         """
         self.log_folder.mkdir(parents=True, exist_ok=True)
         log_file = (self.log_folder / f"{name}.log").open("ab")
+        network_arguments = (
+            [f"--net-bridged={self.bridged_network_interface}"] if self.uses_bridged_network() else []
+        )
         subprocess.Popen(
-            [self.tart_command, "run", name, "--no-graphics", *self.tart_run_arguments],
+            [self.tart_command, "run", name, "--no-graphics", *network_arguments, *self.tart_run_arguments],
             stdin=subprocess.DEVNULL,
             stdout=log_file,
             stderr=subprocess.STDOUT,
@@ -103,6 +112,8 @@ class VirtualMachineRepository:
         log_file.close()
 
     async def get_ip_address(self, name: str, wait_in_seconds: int) -> str | None:
+        if self.uses_bridged_network():
+            return await self._get_ip_address_from_inside(name, wait_in_seconds)
         try:
             output = await self._run_tart(
                 ["ip", name, "--wait", str(wait_in_seconds)], timeout_in_seconds=wait_in_seconds + 10
@@ -110,6 +121,25 @@ class VirtualMachineRepository:
         except TartCommandError:
             return None
         return output.strip() or None
+
+    async def _get_ip_address_from_inside(self, name: str, wait_in_seconds: int) -> str | None:
+        """A bridged VM gets its address from the office network, which `tart ip` does not know about
+        (it reads Tart's private network), so the VM itself is asked, through Tart's guest agent.
+        Right after boot the guest agent or the address may not be there yet, so this keeps asking.
+        """
+        deadline = asyncio.get_running_loop().time() + wait_in_seconds
+        while True:
+            try:
+                output = await self._run_tart(
+                    ["exec", name, "sh", "-c", FIND_ADDRESS_INSIDE_VIRTUAL_MACHINE], timeout_in_seconds=10
+                )
+                if output.strip():
+                    return output.strip()
+            except TartCommandError:
+                pass
+            if asyncio.get_running_loop().time() >= deadline:
+                return None
+            await asyncio.sleep(2)
 
     async def run_inside(self, name: str, command: list[str], input_text: str) -> None:
         """Runs a command inside the VM through Tart's guest agent, sending input_text to it."""

@@ -8,6 +8,8 @@ export type Node = {
   agent_url: string
   public_address: string
   status: NodeStatus
+  /** How its instances are reached: their own network address (bridged), or through the Mac (private). */
+  instance_network: "private" | "bridged"
   total_cpu_cores: number
   total_memory_in_gigabytes: number
   total_disk_in_gigabytes: number

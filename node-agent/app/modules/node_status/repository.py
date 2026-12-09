@@ -22,6 +22,10 @@ class NodeStatusRepository:
         self.node_id = settings.node_id
         self.agent_token = settings.agent_token
         self.tart_storage_folder = settings.tart_storage_folder
+        self.bridged_network_interface = settings.bridged_network_interface.strip()
+
+    def read_instance_network(self) -> str:
+        return "bridged" if self.bridged_network_interface else "private"
 
     @staticmethod
     def read_cpu_cores() -> int:

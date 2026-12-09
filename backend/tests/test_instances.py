@@ -247,6 +247,35 @@ async def test_running_instance_shows_the_ssh_command_parts(client, employee, ma
     assert instance["ssh_command"] == f"ssh -J {instance['ssh_jump_host']} {instance['ssh_username']}@{instance['ip_address']}"
 
 
+async def test_instances_on_a_bridged_mac_are_reached_directly(client, employee, make_node, make_instance):
+    node = await make_node()
+    await make_instance(employee, node, status="running")
+    await client.post(
+        f"/api/nodes/{node.id}/heartbeat",
+        json={**heartbeat_from(None), "instance_network": "bridged"},
+        headers={"Authorization": f"Bearer {node.agent_token}"},
+    )
+
+    listed = await client.get(INSTANCES_URL, headers=authorization_headers(employee))
+
+    instance = listed.json()[0]
+    assert instance["ssh_command"] == f"ssh {instance['ssh_username']}@{instance['ip_address']}"
+    assert instance["ssh_jump_host"] is None
+
+
+async def test_an_unknown_instance_network_is_ignored(client, make_node):
+    node = await make_node()
+
+    response = await client.post(
+        f"/api/nodes/{node.id}/heartbeat",
+        json={**heartbeat_from(None), "instance_network": "something-new"},
+        headers={"Authorization": f"Bearer {node.agent_token}"},
+    )
+
+    assert response.status_code == 200
+    assert response.json()["instance_network"] == "private"
+
+
 async def test_running_instance_shows_the_ssh_command(client, employee, make_node, make_instance):
     instance = await make_instance(employee, await make_node())
 

@@ -16,6 +16,9 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 
 import type { Instance } from "../instance-types"
 
+/** An example port for a web app, used in the commands shown. */
+const EXAMPLE_APP_PORT = 8080
+
 /** The name people type after `ssh`. The prefix keeps it apart from other hosts in their ~/.ssh/config. */
 function shortNameOf(instance: Instance): string {
   return `trinity-${instance.name}`
@@ -44,20 +47,29 @@ type ConnectInstanceDialogProps = {
   instance: Instance
 }
 
-/** How to reach a running instance: the ssh command, a short name for ~/.ssh/config, and copying files. */
+/**
+ * How to reach a running instance: the ssh command, a short name for ~/.ssh/config, copying files
+ * and opening a web app. On a bridged Mac the instance has its own address and everything goes
+ * straight to it; on a private Mac it goes through the Mac's trinity-jump account (ssh -J).
+ */
 export function ConnectInstanceDialog({ instance }: ConnectInstanceDialogProps) {
   const { ssh_command: sshCommand, ssh_username: sshUsername, ssh_jump_host: sshJumpHost, ip_address: ipAddress } =
     instance
-  if (!sshCommand || !sshUsername || !sshJumpHost || !ipAddress) {
+  if (!sshCommand || !sshUsername || !ipAddress) {
     return null
   }
+  const isReachedDirectly = sshJumpHost === null
   const shortName = shortNameOf(instance)
   const sshConfigEntry = [
     `Host ${shortName}`,
     `    HostName ${ipAddress}`,
     `    User ${sshUsername}`,
-    `    ProxyJump ${sshJumpHost}`,
+    ...(isReachedDirectly ? [] : [`    ProxyJump ${sshJumpHost}`]),
   ].join("\n")
+  // scp and rsync need the jump host spelled out unless the ~/.ssh/config entry is used.
+  const scpJumpOption = isReachedDirectly ? "" : `-J ${sshJumpHost} `
+  const rsyncSshOption = isReachedDirectly ? "" : `-e "ssh -J ${sshJumpHost}" `
+  const target = `${sshUsername}@${ipAddress}`
 
   return (
     <Dialog>
@@ -72,15 +84,18 @@ export function ConnectInstanceDialog({ instance }: ConnectInstanceDialogProps) 
         <DialogHeader>
           <DialogTitle>Connect to {instance.name}</DialogTitle>
           <DialogDescription>
-            Uses the SSH key you added in Settings › SSH keys. The connection passes through the Mac it
-            runs on{instance.node_name ? ` (${instance.node_name})` : ""}.
+            Uses the SSH key you added in Settings › SSH keys.{" "}
+            {isReachedDirectly
+              ? `It has its own address on the network: ${ipAddress}.`
+              : `The connection passes through the Mac it runs on${instance.node_name ? ` (${instance.node_name})` : ""}.`}
           </DialogDescription>
         </DialogHeader>
         <Tabs defaultValue="command" className="gap-4">
           <TabsList className="w-full">
             <TabsTrigger value="command">Command</TabsTrigger>
             <TabsTrigger value="short-name">Short name</TabsTrigger>
-            <TabsTrigger value="files">Copy files</TabsTrigger>
+            <TabsTrigger value="files">Files</TabsTrigger>
+            <TabsTrigger value="web-apps">Web apps</TabsTrigger>
           </TabsList>
 
           <TabsContent value="command" className="flex flex-col gap-4">
@@ -102,22 +117,47 @@ export function ConnectInstanceDialog({ instance }: ConnectInstanceDialogProps) 
           </TabsContent>
 
           <TabsContent value="files" className="flex flex-col gap-4">
-            <CommandBlock
-              label="copy a file to the instance"
-              text={`scp -J ${sshJumpHost} ./file.txt ${sshUsername}@${ipAddress}:~/`}
-            />
-            <CommandBlock
-              label="copy a file from the instance"
-              text={`scp -J ${sshJumpHost} ${sshUsername}@${ipAddress}:~/file.txt .`}
-            />
+            <CommandBlock label="copy a file to the instance" text={`scp ${scpJumpOption}./file.txt ${target}:~/`} />
+            <CommandBlock label="copy a file from the instance" text={`scp ${scpJumpOption}${target}:~/file.txt .`} />
             <CommandBlock
               label="copy a whole folder (only what changed)"
-              text={`rsync -av -e "ssh -J ${sshJumpHost}" ./my-folder/ ${sshUsername}@${ipAddress}:~/my-folder/`}
+              text={`rsync -av ${rsyncSshOption}./my-folder/ ${target}:~/my-folder/`}
             />
             <p className="text-xs text-muted-foreground">
               With the short name in your ~/.ssh/config, this is simply{" "}
               <code className="font-mono">scp ./file.txt {shortName}:~/</code>
             </p>
+          </TabsContent>
+
+          <TabsContent value="web-apps" className="flex flex-col gap-4">
+            {isReachedDirectly ? (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  Anyone on the office network can open an app running in this instance. Its firewall lets in
+                  only ssh until you open the app&apos;s port, so run this inside the instance (with your
+                  app&apos;s port):
+                </p>
+                <CommandBlock label="open a port (inside the instance)" text={`sudo ufw allow ${EXAMPLE_APP_PORT}`} />
+                <CommandBlock label="the app's address" text={`http://${ipAddress}:${EXAMPLE_APP_PORT}`} />
+                <CommandBlock label="close the port again" text={`sudo ufw delete allow ${EXAMPLE_APP_PORT}`} />
+                <p className="text-xs text-muted-foreground">
+                  The app must listen on all addresses (0.0.0.0), not only on localhost.
+                </p>
+              </>
+            ) : (
+              <>
+                <p className="text-sm text-muted-foreground">
+                  This instance is on its Mac&apos;s private network, so others cannot open its apps. You can
+                  reach one from your own computer through ssh: this connects port {EXAMPLE_APP_PORT} on your
+                  computer to port {EXAMPLE_APP_PORT} in the instance while it runs.
+                </p>
+                <CommandBlock
+                  label="forward the app's port"
+                  text={`ssh -N -L ${EXAMPLE_APP_PORT}:localhost:${EXAMPLE_APP_PORT} ${scpJumpOption}${target}`}
+                />
+                <CommandBlock label="then open" text={`http://localhost:${EXAMPLE_APP_PORT}`} />
+              </>
+            )}
           </TabsContent>
         </Tabs>
       </DialogContent>

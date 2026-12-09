@@ -27,6 +27,13 @@ class NodeStatus(StrEnum):
     MAINTENANCE = "maintenance"  # set by an admin: no new instances are placed here
 
 
+class InstanceNetwork(StrEnum):
+    """How instances on a Mac are reached."""
+
+    PRIVATE = "private"  # on Tart's network inside the Mac, through the trinity-jump account (ssh -J)
+    BRIDGED = "bridged"  # each instance has its own address on the office network, reached directly
+
+
 class VirtualMachineState(StrEnum):
     """What a node-agent reports about one VM."""
 
@@ -77,6 +84,7 @@ class NodeResponse(BaseModel):
     agent_url: str
     public_address: str
     status: NodeStatus
+    instance_network: InstanceNetwork
     total_cpu_cores: int
     total_memory_in_gigabytes: int
     total_disk_in_gigabytes: int
@@ -130,6 +138,9 @@ class HeartbeatRequest(BaseModel):
     # The Mac's own IP address on the network it reaches the backend through. Older agents leave it out.
     # Kept as plain text: an address the backend cannot use is ignored, never a reason to refuse the heartbeat.
     address: str | None = None
+    # How instances on this Mac are reached; older agents leave it out, and theirs are private.
+    # Plain text like address: a value the backend does not know is ignored, not refused.
+    instance_network: str = InstanceNetwork.PRIVATE.value
 
 
 class VirtualMachineSpecification(BaseModel):

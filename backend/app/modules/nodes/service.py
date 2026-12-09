@@ -19,6 +19,7 @@ from app.modules.nodes.repository import NodeRepository
 from app.modules.nodes.schemas import (
     CapacityRequest,
     HeartbeatRequest,
+    InstanceNetwork,
     NodeJoinCodeResponse,
     NodeJoinRequest,
     NodeRegistrationRequest,
@@ -151,6 +152,8 @@ class NodeService:
             node.status = NodeStatus.ONLINE.value
         if report.address is not None:
             await self._follow_reported_address(node, report.address)
+        if report.instance_network in {network.value for network in InstanceNetwork}:
+            node.instance_network = report.instance_network
         return self._to_response(await self.node_repository.save_node(node))
 
     async def _follow_reported_address(self, node: Node, reported_address: str) -> None:
@@ -343,6 +346,7 @@ class NodeService:
             agent_url=node.agent_url,
             public_address=node.public_address,
             status=status,
+            instance_network=InstanceNetwork(node.instance_network),
             total_cpu_cores=node.total_cpu_cores,
             total_memory_in_gigabytes=node.total_memory_in_gigabytes,
             total_disk_in_gigabytes=node.total_disk_in_gigabytes,

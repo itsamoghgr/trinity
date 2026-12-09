@@ -13,6 +13,7 @@ class Node(CreatedAndUpdatedAtColumns, Base):
     __tablename__ = "nodes"
     __table_args__ = (
         CheckConstraint("status IN ('online', 'offline', 'maintenance')", name="status_allowed_values"),
+        CheckConstraint("instance_network IN ('private', 'bridged')", name="instance_network_allowed_values"),
         CheckConstraint("allocated_cpu_cores >= 0", name="allocated_cpu_cores_not_negative"),
         CheckConstraint("allocated_memory_in_gigabytes >= 0", name="allocated_memory_in_gigabytes_not_negative"),
         CheckConstraint("allocated_disk_in_gigabytes >= 0", name="allocated_disk_in_gigabytes_not_negative"),
@@ -28,6 +29,9 @@ class Node(CreatedAndUpdatedAtColumns, Base):
     # The Mac's address on the office network, used in the ssh command (ssh -J trinity-jump@<this> ...).
     public_address: Mapped[str]
     status: Mapped[str] = mapped_column(server_default="offline")
+    # How instances on this Mac are reached, reported by the agent: "private" (through trinity-jump)
+    # or "bridged" (each instance has its own address on the office network).
+    instance_network: Mapped[str] = mapped_column(server_default="private")
 
     # Reported by the agent in every heartbeat.
     total_cpu_cores: Mapped[int] = mapped_column(server_default=text("0"))

@@ -97,7 +97,10 @@ export function NodeRow({ node }: { node: Node }) {
       <TableCell className="pl-4">
         <span className="font-mono font-medium">{node.name}</span>
         <span className="block text-xs text-muted-foreground">
-          {node.public_address}
+          {node.public_address} ·{" "}
+          {node.instance_network === "bridged"
+            ? "instances on the network"
+            : "instances private (via trinity-jump)"}
         </span>
       </TableCell>
       <TableCell>

@@ -12,3 +12,6 @@ class NodeStatusResponse(BaseModel):
     # This Mac's IP address on the network it reaches the backend through, so the backend
     # can follow it when it changes. Empty when it cannot be found out.
     address: str | None = None
+    # "bridged": instances have their own address on the office network and are reached directly.
+    # "private": instances are on Tart's network inside this Mac, reached through the trinity-jump account.
+    instance_network: str = "private"

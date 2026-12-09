@@ -423,11 +423,39 @@ join_trinity() {
     note "Added to Trinity as $node_name."
 }
 
+# Sets instance_network_interface: the network instances' VMs join, bridged (en0), or empty for private.
+# Asked once; running the script again (an update) keeps the answer saved in the node-agent's settings.
+choose_instance_network() {
+    step "Choosing how instances on this Mac are reached"
+    if [ -f "$node_agent_folder/.env" ] && grep -q '^BRIDGED_NETWORK_INTERFACE=' "$node_agent_folder/.env"; then
+        instance_network_interface="$(sed -n 's/^BRIDGED_NETWORK_INTERFACE=//p' "$node_agent_folder/.env")"
+        note "Keeping the choice made before: ${instance_network_interface:-private}."
+        return
+    fi
+    note "en0 (Ethernet, bridged): each instance gets its own address on the office network. People reach"
+    note "  it directly (ssh admin@<address>, web apps at http://<address>:<port>). Needs the network to"
+    note "  give addresses to the VMs. Its firewall lets in only ssh until the owner opens a port."
+    note "private: instances are on a network inside this Mac. ssh goes through the trinity-jump account,"
+    note "  and others cannot open web apps in them."
+    local suggested_network="private" ethernet_address
+    ethernet_address="$(ipconfig getifaddr en0 2>/dev/null || true)"
+    if ! is_laptop && [ -n "$ethernet_address" ]; then
+        suggested_network="en0"
+    fi
+    local answer
+    answer="$(ask "Network for instances: en0 or private" "$suggested_network")"
+    case "$answer" in
+        private) instance_network_interface="" ;;
+        en[0-9]*) instance_network_interface="$answer" ;;
+        *) fail "Type a network interface such as en0, or private." ;;
+    esac
+}
+
 # Arguments, only when "core" continues here on Mac #1: the portal address and the join code.
 set_up_node() {
     local backend_url="${1:-}" join_code="${2:-}"
     step_number=0
-    total_steps=6
+    total_steps=7
     step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
 
@@ -471,7 +499,9 @@ set_up_node() {
     note "Done now, so the first person who creates an instance does not wait for it."
     get_ubuntu_image
 
-    install_node_agent "$backend_url" "$node_id" "$agent_token"
+    local instance_network_interface=""
+    choose_instance_network
+    install_node_agent "$backend_url" "$node_id" "$agent_token" "$instance_network_interface"
     set_up_jump_account "$backend_url" "$node_id" "$agent_token"
     check_server_settings
 
@@ -501,7 +531,7 @@ allow_node_agent_through_firewall() {
 }
 
 install_node_agent() {
-    local backend_url="$1" node_id="$2" agent_token="$3"
+    local backend_url="$1" node_id="$2" agent_token="$3" instance_network_interface="$4"
 
     step "Installing the node-agent in $node_agent_folder"
     mkdir -p "$node_agent_folder"
@@ -515,6 +545,9 @@ install_node_agent() {
 BACKEND_URL=$backend_url
 NODE_ID=$node_id
 AGENT_TOKEN=$agent_token
+# Empty: instances on a network inside this Mac (private). en0: bridged, each with its own address.
+# Applies to instances started from now on; running ones keep their network until they are restarted.
+BRIDGED_NETWORK_INTERFACE=$instance_network_interface
 EOF
     )
 

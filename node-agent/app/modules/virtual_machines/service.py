@@ -32,9 +32,13 @@ QUICK_IP_ADDRESS_LOOKUP_IN_SECONDS = 2
 # 3. Turns off password logins for SSH. Ubuntu 24.04 starts sshd only when someone connects
 #    (socket activation), so a plain reload fails while nobody is connected; try-reload-or-restart
 #    reloads a running sshd and does nothing otherwise, and the next connection reads the new settings.
+# 4. $2 is "bridged" when the VM has its own address on the office network: then its firewall is
+#    turned on with only ssh open, so nothing else in it is reachable until the owner opens a port
+#    (sudo ufw allow 8080). A private VM is only reachable through the trinity-jump account anyway.
 SETUP_INSIDE_VIRTUAL_MACHINE = r"""
 set -eu
 user_name="$1"
+network="$2"
 home_folder="$(getent passwd "$user_name" | cut -d: -f6)"
 install -d -m 700 -o "$user_name" -g "$user_name" "$home_folder/.ssh"
 cat > "$home_folder/.ssh/authorized_keys"
@@ -46,6 +50,13 @@ passwd -l "$user_name"
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/00-trinity.conf
 systemctl try-reload-or-restart ssh.service 2>/dev/null || systemctl try-reload-or-restart sshd.service 2>/dev/null || true
+if [ "$network" = "bridged" ]; then
+    command -v ufw >/dev/null 2>&1 || { apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq ufw >/dev/null; }
+    ufw default deny incoming >/dev/null
+    ufw default allow outgoing >/dev/null
+    ufw allow 22/tcp >/dev/null
+    ufw --force enable >/dev/null
+fi
 """
 
 
@@ -191,7 +202,8 @@ class VirtualMachineService:
 
     async def _set_up_inside(self, name: str, specification: VirtualMachineSpecification) -> None:
         authorized_keys = "\n".join(specification.ssh_public_keys) + "\n"
-        command = ["sudo", "sh", "-c", SETUP_INSIDE_VIRTUAL_MACHINE, "trinity-setup", specification.username]
+        network = "bridged" if self.virtual_machine_repository.uses_bridged_network() else "private"
+        command = ["sudo", "sh", "-c", SETUP_INSIDE_VIRTUAL_MACHINE, "trinity-setup", specification.username, network]
         last_error: Exception | None = None
         for _ in range(SETUP_ATTEMPTS):
             try:

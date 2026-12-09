@@ -23,7 +23,11 @@ class Settings(BaseSettings):
     heartbeat_interval_in_seconds: int = 30
     # The tart program. Only changed for testing.
     tart_command: str = "tart"
-    # Extra arguments for `tart run`, for example ["--net-bridged=en0"] once we choose the network setup.
+    # Where instances' VMs join the network. Empty: Tart's private network inside this Mac, reached
+    # through the trinity-jump account. A network interface such as en0 (Ethernet): bridged, so each VM
+    # joins the office network with its own address and is reached directly. Set by setup-mac.sh node.
+    bridged_network_interface: str = ""
+    # Extra arguments for `tart run`. Only for testing.
     tart_run_arguments: list[str] = []
     # Where each VM's console output is written, one file per VM.
     virtual_machine_log_folder: Path = Path.home() / ".trinity" / "logs"
