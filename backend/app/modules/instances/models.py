@@ -1,11 +1,11 @@
 """Database tables for instances (VMs) and the base images they are created from. Only this module uses them."""
 
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 
-from sqlalchemy import CheckConstraint, ForeignKey, Index, text
+from sqlalchemy import CheckConstraint, ForeignKey, Index, func, text
 from sqlalchemy.dialects.postgresql import INET
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.core.database import Base, CreatedAndUpdatedAtColumns, CreatedAtColumn
 
@@ -55,6 +55,12 @@ class Instance(CreatedAndUpdatedAtColumns, Base):
     disk_in_gigabytes: Mapped[int]
 
     status: Mapped[str] = mapped_column(server_default="pending")
+    # Set by itself whenever the status changes (see below); the portal counts the time since then.
+    status_changed_at: Mapped[datetime] = mapped_column(server_default=func.now())
+    # While creating: the node-agent's current step, and the base image download percentage when Tart reports it.
+    # Kept after a failure, so it shows where creating stopped.
+    creation_step: Mapped[str | None]
+    download_percent: Mapped[int | None]
     # The VM's name in Tart on the Mac: "trinity-<instance id>". Never typed by a person.
     tart_vm_name: Mapped[str] = mapped_column(unique=True)
     ip_address: Mapped[str | None] = mapped_column(INET)
@@ -68,3 +74,9 @@ class Instance(CreatedAndUpdatedAtColumns, Base):
     last_started_at: Mapped[datetime | None]
     last_stopped_at: Mapped[datetime | None]
     deleted_at: Mapped[datetime | None]
+
+    @validates("status")
+    def remember_when_status_changed(self, field_name: str, new_status: str) -> str:
+        if new_status != self.status:
+            self.status_changed_at = datetime.now(UTC)
+        return new_status

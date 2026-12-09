@@ -3,6 +3,9 @@ the background jobs that drive the node-agent, and the Macs' heartbeats."""
 
 from datetime import UTC, datetime, timedelta
 
+import pytest
+
+from app.modules.instances import service as instance_service_module
 from app.modules.instances.models import Instance
 from app.modules.nodes.models import Node
 from app.modules.users.models import UserStatus
@@ -442,3 +445,81 @@ async def test_jump_keys_need_the_macs_own_agent_token(client, make_node):
     response = await get_jump_keys(client, node, agent_token=other_node.agent_token)
 
     assert response.status_code == 401
+
+
+# ── Progress while creating ──────────────────────────────────────────────────
+
+
+@pytest.fixture
+def no_waiting_between_checks(monkeypatch):
+    monkeypatch.setattr(instance_service_module, "CHECK_INTERVAL_IN_SECONDS", 0)
+
+
+async def test_creating_progress_is_saved_and_cleared_when_running(
+    client, employee, add_ssh_key, make_node, ubuntu_image, background_instance_service, fake_node_agent,
+    database_session, no_waiting_between_checks, monkeypatch,
+):
+    await add_ssh_key(employee)
+    await make_node()
+    created = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+    instance_id = created.json()["id"]
+    fake_node_agent.reports_while_creating = [
+        {"state": "creating", "creation_step": "getting_image", "download_percent": 40},
+        {"state": "creating", "creation_step": "waiting_for_network"},
+    ]
+    saved_progress = []
+    save_progress = background_instance_service.instance_repository.save_progress
+
+    async def remember_progress_when_saved():
+        instance = await database_session.get(Instance, instance_id)
+        saved_progress.append((instance.creation_step, instance.download_percent))
+        await save_progress()
+
+    monkeypatch.setattr(background_instance_service.instance_repository, "save_progress", remember_progress_when_saved)
+
+    await background_instance_service.run_create_job(instance_id)
+
+    assert ("getting_image", 40) in saved_progress
+    assert ("waiting_for_network", None) in saved_progress
+    response = await client.get(f"{INSTANCES_URL}/{instance_id}", headers=authorization_headers(employee))
+    assert response.json()["status"] == "running"
+    assert response.json()["creation_step"] is None
+    assert response.json()["download_percent"] is None
+
+
+async def test_failed_instance_shows_the_step_it_stopped_at(
+    client, employee, add_ssh_key, make_node, ubuntu_image, background_instance_service, fake_node_agent,
+    no_waiting_between_checks,
+):
+    await add_ssh_key(employee)
+    await make_node()
+    created = await client.post(
+        INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee)
+    )
+    fake_node_agent.reports_while_creating = [
+        {"state": "creating", "creation_step": "getting_image", "download_percent": 63},
+        {"state": "failed", "error_message": "tart clone failed: no space left on device"},
+    ]
+
+    await background_instance_service.run_create_job(created.json()["id"])
+
+    response = await client.get(f"{INSTANCES_URL}/{created.json()['id']}", headers=authorization_headers(employee))
+    instance = response.json()
+    assert instance["status"] == "failed"
+    assert (instance["creation_step"], instance["download_percent"]) == ("getting_image", 63)
+    assert "no space left" in instance["failure_message"]
+
+
+async def test_status_change_restarts_the_timer(
+    client, employee, make_node, make_instance, database_session
+):
+    instance = await make_instance(employee, await make_node())
+    instance.status_changed_at = datetime.now(UTC) - timedelta(days=1)
+    await database_session.commit()
+
+    response = await client.post(f"{INSTANCES_URL}/{instance.id}/stop", headers=authorization_headers(employee))
+
+    changed_at = datetime.fromisoformat(response.json()["status_changed_at"])
+    assert datetime.now(UTC) - changed_at < timedelta(minutes=1)

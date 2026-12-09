@@ -7,6 +7,8 @@ from typing import Annotated
 
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
+from app.modules.nodes.schemas import VirtualMachineCreationStep
+
 
 def trim_and_lowercase(value: object) -> object:
     """Runs before the pattern check, so "Web-Server" is accepted and stored as "web-server"."""
@@ -60,6 +62,10 @@ class InstanceResponse(BaseModel):
     # Ready to copy, only while the instance is running.
     ssh_command: str | None
     failure_message: str | None
+    # While creating: the current step and the download percentage (empty when unknown).
+    creation_step: VirtualMachineCreationStep | None
+    download_percent: int | None
+    status_changed_at: datetime
     expires_at: datetime | None
     last_started_at: datetime | None
     last_stopped_at: datetime | None

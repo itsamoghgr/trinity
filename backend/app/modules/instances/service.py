@@ -221,7 +221,9 @@ class InstanceService:
                     ssh_public_keys=await self.ssh_key_service.get_public_keys_of_user(instance.owner_user_id),
                 ),
             )
-            details = await self._wait_for_state(instance, VirtualMachineState.RUNNING, CREATE_TIMEOUT)
+            details = await self._wait_for_state(
+                instance, VirtualMachineState.RUNNING, CREATE_TIMEOUT, on_progress=self._save_creation_progress
+            )
             self._mark_running(instance, details)
 
         await self._run_job(instance_id, InstanceStatus.PENDING, InstanceStatus.CREATING, create)
@@ -357,11 +359,17 @@ class InstanceService:
         await self.instance_repository.save_progress()
 
     async def _wait_for_state(
-        self, instance: Instance, wanted_state: VirtualMachineState, timeout: timedelta
+        self,
+        instance: Instance,
+        wanted_state: VirtualMachineState,
+        timeout: timedelta,
+        on_progress: Callable[[Instance, VirtualMachineDetails], Awaitable[None]] | None = None,
     ) -> VirtualMachineDetails:
         give_up_at = datetime.now(UTC) + timeout
         while True:
             details = await self.node_service.get_virtual_machine(instance.node_id, instance.tart_vm_name)
+            if on_progress is not None and details.state == VirtualMachineState.CREATING:
+                await on_progress(instance, details)
             if details.state == wanted_state and (wanted_state != VirtualMachineState.RUNNING or details.ip_address):
                 return details
             if details.state in {VirtualMachineState.FAILED, VirtualMachineState.NOT_FOUND}:
@@ -370,11 +378,22 @@ class InstanceService:
                 raise RuntimeError(f"Gave up waiting for the VM to be {wanted_state.value} after {timeout}.")
             await asyncio.sleep(CHECK_INTERVAL_IN_SECONDS)
 
+    async def _save_creation_progress(self, instance: Instance, details: VirtualMachineDetails) -> None:
+        """Saves the node-agent's current step and download percentage, only when they changed."""
+        creation_step = details.creation_step.value if details.creation_step else None
+        if (instance.creation_step, instance.download_percent) == (creation_step, details.download_percent):
+            return
+        instance.creation_step = creation_step
+        instance.download_percent = details.download_percent
+        await self.instance_repository.save_progress()
+
     @staticmethod
     def _mark_running(instance: Instance, details: VirtualMachineDetails) -> None:
         instance.status = InstanceStatus.RUNNING.value
         instance.ip_address = details.ip_address
         instance.last_started_at = datetime.now(UTC)
+        instance.creation_step = None
+        instance.download_percent = None
 
     async def _begin_action(
         self,
@@ -470,6 +489,9 @@ class InstanceService:
             ip_address=ip_address,
             ssh_command=ssh_command,
             failure_message=instance.failure_message,
+            creation_step=instance.creation_step,
+            download_percent=instance.download_percent,
+            status_changed_at=instance.status_changed_at,
             expires_at=instance.expires_at,
             last_started_at=instance.last_started_at,
             last_stopped_at=instance.last_stopped_at,

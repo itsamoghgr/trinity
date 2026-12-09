@@ -37,6 +37,15 @@ class VirtualMachineState(StrEnum):
     NOT_FOUND = "not_found"
 
 
+class VirtualMachineCreationStep(StrEnum):
+    """The steps a node-agent goes through to create a VM, in order. They match the node-agent's CreationStep."""
+
+    GETTING_IMAGE = "getting_image"  # downloading the base image the first time, copying it after that
+    STARTING = "starting"
+    WAITING_FOR_NETWORK = "waiting_for_network"
+    ADDING_SSH_KEYS = "adding_ssh_keys"
+
+
 # ── Admin requests and responses ─────────────────────────────────────────────
 
 
@@ -121,6 +130,9 @@ class VirtualMachineDetails(BaseModel):
     state: VirtualMachineState
     ip_address: str | None = None
     error_message: str | None = None
+    # Only while creating: the current step, and how much of the base image is downloaded (when known).
+    creation_step: VirtualMachineCreationStep | None = None
+    download_percent: int | None = None
 
 
 class CapacityRequest(BaseModel):

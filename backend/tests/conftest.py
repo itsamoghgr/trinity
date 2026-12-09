@@ -133,6 +133,9 @@ class FakeNodeAgent:
         self.virtual_machines: dict[tuple[str, str], dict[str, Any]] = {}
         self.requests: list[tuple[str, str, str]] = []
         self.refuse_creating = False
+        # Answers to "how is the VM doing?" given, one per question, before the VM is ready.
+        # For example {"state": "creating", "creation_step": "getting_image", "download_percent": 40}.
+        self.reports_while_creating: list[dict[str, Any]] = []
 
     def handle(self, node: Node, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
         """Returns the response body, or None for "404 not found"."""
@@ -150,6 +153,8 @@ class FakeNodeAgent:
         if virtual_machine is None:
             return None
         if method == "GET":
+            if self.reports_while_creating:
+                return {"name": virtual_machine["name"], **self.reports_while_creating.pop(0)}
             return virtual_machine
         if method == "DELETE":
             del self.virtual_machines[(node.name, path_parts[1])]
