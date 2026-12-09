@@ -28,12 +28,13 @@ export PATH="/opt/homebrew/bin:$PATH"
 
 git_in_trinity() { git -C "$trinity_folder" "$@"; }
 
-# The version this Mac runs: what the last update installed, or else what the folder holds.
+# The version this Mac runs: what the last update installed. Not what the folder holds: a fresh clone
+# holds the newest version while the Mac still runs whatever was installed before update.sh existed.
 installed_version() {
     if [ -f "$installed_version_file" ]; then
         cat "$installed_version_file"
     else
-        git_in_trinity describe --tags --always 2>/dev/null || echo "unknown"
+        echo "unknown"
     fi
 }
 
@@ -132,17 +133,24 @@ update_to() {
 
 # ── Start ────────────────────────────────────────────────────────────────────
 
-check_folder
-say "Getting the versions from GitHub"
-git_in_trinity fetch --quiet --tags --force origin
+main() {
+    check_folder
+    say "Getting the versions from GitHub"
+    git_in_trinity fetch --quiet --tags --force origin
 
-case "${1:-}" in
-    --list) list_versions ;;
-    "")
-        newest="$(newest_version)"
-        [ -n "$newest" ] || fail "There are no versions yet. Make one with setup/release.sh, or install main: setup/update.sh main"
-        update_to "$newest"
-        ;;
-    -*) fail "Usage: setup/update.sh [VERSION | main | --list]   (see the top of this file)" ;;
-    *) update_to "$1" ;;
-esac
+    case "${1:-}" in
+        --list) list_versions ;;
+        "")
+            local newest
+            newest="$(newest_version)"
+            [ -n "$newest" ] || fail "There are no versions yet. Make one with setup/release.sh, or install main: setup/update.sh main"
+            update_to "$newest"
+            ;;
+        -*) fail "Usage: setup/update.sh [VERSION | main | --list]   (see the top of this file)" ;;
+        *) update_to "$1" ;;
+    esac
+}
+
+# The update checks out another version of this very file while it runs. Bash reads a script as it goes,
+# so everything is inside main, and this one line (read whole before it runs) ends the script.
+main "$@"; exit
