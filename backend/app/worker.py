@@ -19,6 +19,7 @@ from app.modules.instances.dependencies import get_instance_repository, get_inst
 from app.modules.instances.service import (
     CREATE_INSTANCE_JOB,
     DELETE_INSTANCE_JOB,
+    SCHEDULED_CHECKS_JOB,
     START_INSTANCE_JOB,
     STOP_INSTANCE_JOB,
     InstanceService,
@@ -30,12 +31,18 @@ from app.modules.users.dependencies import get_user_repository, get_user_service
 
 settings = get_settings()
 
+SECONDS_BETWEEN_SCHEDULED_CHECKS = 60.0
+
 celery_app = Celery("trinity", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(
     # A job is removed from the queue only after it finished, so a worker crash does not lose it.
     task_acks_late=True,
     # Jobs can take many minutes; a worker takes one at a time so others are not stuck behind it.
     worker_prefetch_multiplier=1,
+    # The celery-beat container sends these on a timer; a worker runs them like any other job.
+    beat_schedule={
+        "scheduled-checks-every-minute": {"task": SCHEDULED_CHECKS_JOB, "schedule": SECONDS_BETWEEN_SCHEDULED_CHECKS},
+    },
 )
 
 
@@ -87,3 +94,18 @@ def stop_instance(instance_id: str) -> None:
 @celery_app.task(name=DELETE_INSTANCE_JOB)
 def delete_instance(instance_id: str) -> None:
     run_instance_job(InstanceService.run_delete_job, instance_id)
+
+
+@celery_app.task(name=SCHEDULED_CHECKS_JOB)
+def run_scheduled_checks() -> None:
+    """Every minute: Macs without heartbeats become offline; expired instances and those of disabled users are handled."""
+
+    async def run() -> None:
+        async with background_session_factory() as database_session:
+            audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
+            node_service = get_node_service(get_node_repository(database_session), audit_log_service)
+            await node_service.mark_silent_nodes_offline()
+            await build_instance_service(database_session).run_scheduled_checks()
+            await database_session.commit()
+
+    asyncio.run(run())

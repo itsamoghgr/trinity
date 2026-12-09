@@ -49,11 +49,7 @@ export function AuditLogTable() {
             </TableHeader>
             <TableBody>
               {entries.map((entry) => (
-                <AuditLogRow
-                  key={entry.id}
-                  entry={entry}
-                  actorName={entry.actor_user_id ? userNames.get(entry.actor_user_id) : undefined}
-                />
+                <AuditLogRow key={entry.id} entry={entry} userNames={userNames} />
               ))}
             </TableBody>
           </Table>

@@ -2,7 +2,7 @@
 # and Supabase Auth. Ports are opened on localhost only, never to the network.
 #
 # Usage, from the deploy/ folder:
-#   docker compose -f docker-compose.yml -f docker-compose.development.yml up -d postgres redis supabase-auth backend celery-worker
+#   docker compose -f docker-compose.yml -f docker-compose.development.yml up -d postgres redis supabase-auth backend celery-worker celery-beat
 # and set SITE_URL=http://localhost:3000 in deploy/.env so invite links open the development portal.
 
 services:

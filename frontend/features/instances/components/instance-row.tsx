@@ -31,6 +31,10 @@ export const COLUMN_VISIBILITY = {
   owner: "hidden sm:table-cell",
 }
 
+function hasExpired(expiresAt: string | null): boolean {
+  return expiresAt !== null && new Date(expiresAt).getTime() <= Date.now()
+}
+
 function describeExpiry(expiresAt: string | null): string {
   if (expiresAt === null) {
     return "Never"
@@ -58,7 +62,8 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
   const showsOwner = ownerName !== undefined
   // The backend allows changing an instance to its owner, or to anyone with instances.manage_all.
   const mayChange = instance.owner_user_id === myProfile?.id || canManageAllInstances
-  const canStart = mayChange && (instance.status === "stopped" || instance.status === "failed")
+  // The backend refuses to start an expired instance; it is deleted after the grace period.
+  const canStart = mayChange && !hasExpired(instance.expires_at) && (instance.status === "stopped" || instance.status === "failed")
   const canStop = mayChange && instance.status === "running"
   const canDelete = mayChange && instance.status !== "deleting" && instance.status !== "deleted"
   const showsFailure = instance.status === "failed" && instance.failure_message !== null

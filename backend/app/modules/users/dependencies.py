@@ -51,6 +51,8 @@ async def get_current_user(
     if credentials is None:
         raise AuthenticationError("Log in to continue.")
     token_claims = auth_service.verify_access_token(credentials.credentials)
+    if await auth_service.is_missing_second_factor(token_claims):
+        raise AuthenticationError("Enter your two-factor code to continue.")
     return await user_service.get_authenticated_user(token_claims)
 
 

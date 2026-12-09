@@ -113,6 +113,18 @@ services:
         condition: service_healthy
     environment: *backend_environment
 
+  # Sends the every-minute scheduled checks (offline Macs, expired instances, disabled users) to the worker.
+  # Exactly one of these may run, or every check would be sent twice.
+  celery-beat:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    command: ["celery", "--app", "app.worker:celery_app", "beat", "--loglevel", "info", "--schedule", "/tmp/celerybeat-schedule"]
+    depends_on:
+      redis:
+        condition: service_healthy
+    environment: *backend_environment
+
   frontend:
     build:
       context: ../frontend

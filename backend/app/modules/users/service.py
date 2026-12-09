@@ -99,6 +99,9 @@ class UserService:
         role_names = {role.id: role.name for role in await self.role_service.list_roles()}
         return [self._to_response_with_role_name(user, role_names[user.role_id]) for user in users]
 
+    async def list_disabled_user_ids(self) -> set[uuid.UUID]:
+        return {user.id for user in await self.user_repository.list_users() if user.status == UserStatus.DISABLED}
+
     async def has_account(self, email: str) -> bool:
         """Whether this email already has a Trinity account, in any status."""
         return await self.user_repository.get_user_by_email(email.strip().lower()) is not None
@@ -208,7 +211,8 @@ class UserService:
         # Last, so that if Supabase Auth fails the whole change is rolled back.
         await self.auth_service.ban_user(user.id)
         await self.audit_log_service.record(acting_user, AuditAction.USER_DISABLED, user.id, user.email)
-        # Stopping the user's running instances is added together with the instances module.
+        # Their running instances are stopped by the scheduled check (InstanceService.run_scheduled_checks)
+        # within a minute; the users module cannot call the instances module, which depends on it.
         return await self._to_response(user)
 
     async def enable_user(self, user_id: uuid.UUID, acting_user: AuthenticatedUser) -> UserResponse:
@@ -221,7 +225,7 @@ class UserService:
         await self.user_repository.save_user(user)
         await self.auth_service.unban_user(user.id)
         await self.audit_log_service.record(acting_user, AuditAction.USER_ENABLED, user.id, user.email)
-        # Restarting the instances that were stopped by disabling is added together with the instances module.
+        # Instances stopped while the user was disabled stay stopped; the owner or an admin starts them again.
         return await self._to_response(user)
 
     # ── Quotas ───────────────────────────────────────────────────────────────

@@ -30,6 +30,10 @@ class AuthRepository:
     async def update_user(self, user_id: uuid.UUID, attributes: dict[str, Any]) -> dict[str, Any]:
         return await self._send("PUT", f"/admin/users/{user_id}", json=attributes)
 
+    async def get_user(self, user_id: uuid.UUID) -> dict[str, Any]:
+        """The account as Supabase Auth stores it, including "factors" when 2FA is set up."""
+        return await self._send("GET", f"/admin/users/{user_id}")
+
     async def delete_user(self, user_id: uuid.UUID) -> None:
         await self._send("DELETE", f"/admin/users/{user_id}")
 

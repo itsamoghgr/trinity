@@ -106,6 +106,21 @@ class NodeService:
             node.status = NodeStatus.ONLINE.value
         return self._to_response(await self.node_repository.save_node(node))
 
+    async def mark_silent_nodes_offline(self) -> list[str]:
+        """Scheduled job: Macs marked online that stopped sending heartbeats become offline. Returns their names.
+
+        Placement and the portal already treat them as offline; this keeps the stored status honest.
+        """
+        silent_nodes = [
+            node
+            for node in await self.node_repository.list_nodes_with_status_for_update(NodeStatus.ONLINE.value)
+            if not self._has_recent_heartbeat(node)
+        ]
+        for node in silent_nodes:
+            node.status = NodeStatus.OFFLINE.value
+            await self.node_repository.save_node(node)
+        return [node.name for node in silent_nodes]
+
     # ── Capacity, used by the instances module ───────────────────────────────
 
     async def choose_and_reserve_node(self, size: CapacityRequest) -> NodeResponse:

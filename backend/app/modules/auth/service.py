@@ -4,6 +4,7 @@ Other modules call this service. They never use AuthRepository directly.
 This module depends on no other module.
 """
 
+import time
 import uuid
 
 import jwt
@@ -20,6 +21,13 @@ SET_PASSWORD_PAGE_PATH = "/set-password"
 # Supabase Auth has no "ban forever"; 100 years is the usual stand-in.
 BAN_DURATION_FOREVER = "876000h"
 BAN_DURATION_NONE = "none"
+# A token that passed the 2FA step says "aal2"; a password alone gives "aal1".
+SECOND_FACTOR_ASSURANCE_LEVEL = "aal2"
+# Whether someone has 2FA set up is asked from Supabase Auth at most this often per person and process.
+SECONDS_TO_REMEMBER_SECOND_FACTOR_SETUP = 60
+
+# user id → (has 2FA set up, monotonic time the answer was fetched)
+_second_factor_setup_by_user_id: dict[uuid.UUID, tuple[bool, float]] = {}
 
 
 class AuthService:
@@ -62,6 +70,24 @@ class AuthService:
     async def generate_password_setup_link(self, email: str) -> GeneratedLink:
         """For accounts that already accepted an invite: a link to set a new password."""
         return await self._generate_link("recovery", email)
+
+    async def is_missing_second_factor(self, claims: AccessTokenClaims) -> bool:
+        """True when the person has 2FA set up but this token only passed the password step.
+
+        Such a token must not be accepted, or a stolen password alone would be enough to use the API.
+        """
+        if claims.authentication_assurance_level == SECOND_FACTOR_ASSURANCE_LEVEL:
+            return False
+        return await self._has_second_factor_set_up(claims.user_id)
+
+    async def _has_second_factor_set_up(self, user_id: uuid.UUID) -> bool:
+        remembered = _second_factor_setup_by_user_id.get(user_id)
+        if remembered is not None and time.monotonic() - remembered[1] < SECONDS_TO_REMEMBER_SECOND_FACTOR_SETUP:
+            return remembered[0]
+        account = await self.auth_repository.get_user(user_id)
+        has_second_factor = any(factor.get("status") == "verified" for factor in account.get("factors") or [])
+        _second_factor_setup_by_user_id[user_id] = (has_second_factor, time.monotonic())
+        return has_second_factor
 
     async def ban_user(self, user_id: uuid.UUID) -> None:
         await self.auth_repository.update_user(user_id, {"ban_duration": BAN_DURATION_FOREVER})

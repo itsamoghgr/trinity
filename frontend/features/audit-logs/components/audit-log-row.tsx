@@ -27,6 +27,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "instance.start_requested": "started instance",
   "instance.stop_requested": "stopped instance",
   "instance.delete_requested": "deleted instance",
+  "instance.automatically_stopped": "stopped instance",
+  "instance.automatically_deleted": "deleted instance",
 }
 
 function describeValue(value: unknown): string {
@@ -39,9 +41,12 @@ function describeValue(value: unknown): string {
   return String(value)
 }
 
-/** One readable line per detail, for example "role: employee → admin". */
-function describeDetails(details: Record<string, unknown>): string[] {
+/** One readable line per detail, for example "role: employee → admin". User ids are shown as names. */
+function describeDetails(details: Record<string, unknown>, userNames: Map<string, string>): string[] {
   return Object.entries(details).map(([field, value]) => {
+    if (field === "owner_user_id" && typeof value === "string") {
+      return `owner: ${userNames.get(value) ?? "a removed user"}`
+    }
     const label = field.replaceAll("_", " ")
     if (value && typeof value === "object" && !Array.isArray(value) && ("from" in value || "to" in value)) {
       const change = value as { from?: unknown; to?: unknown }
@@ -62,13 +67,16 @@ function formatTime(isoDate: string): string {
 
 type AuditLogRowProps = {
   entry: AuditLogEntry
-  /** The actor's current name, when known. */
-  actorName?: string
+  /** Current names of people by id, for the actor and for owners in the details. */
+  userNames: Map<string, string>
 }
 
-export function AuditLogRow({ entry, actorName }: AuditLogRowProps) {
-  const actor = entry.actor_user_id === null ? "Trinity" : (actorName ?? entry.actor_email ?? "A removed user")
-  const detailLines = describeDetails(entry.details)
+export function AuditLogRow({ entry, userNames }: AuditLogRowProps) {
+  const actor =
+    entry.actor_user_id === null
+      ? "Trinity"
+      : (userNames.get(entry.actor_user_id) ?? entry.actor_email ?? "A removed user")
+  const detailLines = describeDetails(entry.details, userNames)
 
   return (
     <TableRow className="align-top">

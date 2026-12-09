@@ -41,6 +41,11 @@ CREATE_INSTANCE_JOB = "instances.create_instance"
 START_INSTANCE_JOB = "instances.start_instance"
 STOP_INSTANCE_JOB = "instances.stop_instance"
 DELETE_INSTANCE_JOB = "instances.delete_instance"
+SCHEDULED_CHECKS_JOB = "instances.run_scheduled_checks"
+
+# An expired instance in one of these is deleted once its grace period is over.
+# Instances that are busy (creating, starting, stopping) are left alone and checked again next minute.
+AUTOMATICALLY_DELETABLE_STATUSES = {InstanceStatus.RUNNING, InstanceStatus.STOPPED, InstanceStatus.FAILED}
 
 # How often a background job asks the Mac whether the VM is ready, and how long it waits.
 # Creating waits longer: the first VM on a Mac downloads the base image (several gigabytes).
@@ -154,7 +159,7 @@ class InstanceService:
 
     async def start_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
         return await self._begin_action(
-            instance_id, acting_user, allowed_from={InstanceStatus.STOPPED},
+            instance_id, acting_user, allowed_from={InstanceStatus.STOPPED}, refuse_when_expired=True,
             new_status=InstanceStatus.STARTING, job_name=START_INSTANCE_JOB, action="start",
             audit_action=AuditAction.INSTANCE_START_REQUESTED,
         )
@@ -232,6 +237,75 @@ class InstanceService:
 
         await self._run_job(instance_id, InstanceStatus.DELETING, InstanceStatus.DELETING, delete)
 
+    # ── Scheduled checks (every minute, from app/worker.py) ──────────────────
+
+    async def run_scheduled_checks(self) -> None:
+        """Stops expired instances, deletes them after the role's grace period, and stops instances of disabled users.
+
+        Each change is recorded in the audit log as done by Trinity, with the reason.
+        """
+        now = datetime.now(UTC)
+        disabled_user_ids = await self.user_service.list_disabled_user_ids()
+        grace_periods_by_owner: dict[uuid.UUID, timedelta] = {}
+
+        for listed_instance in await self.instance_repository.list_instances(None):
+            if not (self._has_expired(listed_instance, now) or listed_instance.owner_user_id in disabled_user_ids):
+                continue
+            # Lock and read again, so a person's action at the same moment is not overwritten.
+            instance = await self.instance_repository.get_instance_by_id_for_update(listed_instance.id)
+            if instance is None:
+                continue
+
+            if self._has_expired(instance, now):
+                if instance.owner_user_id not in grace_periods_by_owner:
+                    grace_periods_by_owner[instance.owner_user_id] = await self._grace_period_of_owner(
+                        instance.owner_user_id
+                    )
+                deletion_time = instance.expires_at + grace_periods_by_owner[instance.owner_user_id]
+                if now >= deletion_time and instance.status in AUTOMATICALLY_DELETABLE_STATUSES:
+                    await self._begin_automatic_action(
+                        instance, InstanceStatus.DELETING, DELETE_INSTANCE_JOB,
+                        AuditAction.INSTANCE_AUTOMATICALLY_DELETED, reason="expired",
+                    )
+                    continue
+                if instance.status == InstanceStatus.RUNNING:
+                    await self._begin_automatic_action(
+                        instance, InstanceStatus.STOPPING, STOP_INSTANCE_JOB,
+                        AuditAction.INSTANCE_AUTOMATICALLY_STOPPED, reason="expired",
+                    )
+                    continue
+
+            if instance.owner_user_id in disabled_user_ids and instance.status == InstanceStatus.RUNNING:
+                await self._begin_automatic_action(
+                    instance, InstanceStatus.STOPPING, STOP_INSTANCE_JOB,
+                    AuditAction.INSTANCE_AUTOMATICALLY_STOPPED, reason="owner disabled",
+                )
+
+    async def _begin_automatic_action(
+        self,
+        instance: Instance,
+        new_status: InstanceStatus,
+        job_name: str,
+        audit_action: AuditAction,
+        reason: str,
+    ) -> None:
+        instance.status = new_status.value
+        await self.instance_repository.save_instance(instance)
+        self.instance_repository.queue_job_after_commit(job_name, instance.id)
+        await self.audit_log_service.record(
+            None, audit_action, instance.id, instance.name,
+            {"reason": reason, "owner_user_id": str(instance.owner_user_id)},
+        )
+
+    async def _grace_period_of_owner(self, owner_user_id: uuid.UUID) -> timedelta:
+        owner = await self.user_service.get_user(owner_user_id)
+        role = await self.role_service.get_role(owner.role_id)
+        return timedelta(days=role.deletion_grace_period_in_days)
+
+    @staticmethod
+    def _has_expired(instance: Instance, now: datetime) -> bool:
+        return instance.expires_at is not None and instance.expires_at <= now
+
     # ── Rules shared by the methods above ────────────────────────────────────
 
     async def _run_job(
@@ -286,10 +360,16 @@ class InstanceService:
         job_name: str,
         action: str,
         audit_action: AuditAction,
+        refuse_when_expired: bool = False,
     ) -> InstanceResponse:
         instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=True, lock=True)
         if instance.status not in allowed_from:
             raise ConflictError(f"Cannot {action} an instance that is {instance.status}.")
+        if refuse_when_expired and self._has_expired(instance, datetime.now(UTC)):
+            raise ConflictError(
+                "This instance has expired, so it cannot be started again. "
+                "It is deleted after the grace period; copy off anything you need from its disk now."
+            )
         instance.status = new_status.value
         await self.instance_repository.save_instance(instance)
         self.instance_repository.queue_job_after_commit(job_name, instance.id)
