@@ -9,3 +9,6 @@ class NodeStatusResponse(BaseModel):
     total_memory_in_gigabytes: int
     total_disk_in_gigabytes: int
     agent_version: str
+    # This Mac's IP address on the network it reaches the backend through, so the backend
+    # can follow it when it changes. Empty when it cannot be found out.
+    address: str | None = None

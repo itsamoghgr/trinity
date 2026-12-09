@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { PlusIcon, TriangleAlertIcon } from "lucide-react"
+import { PlusIcon, RefreshCwIcon, TriangleAlertIcon } from "lucide-react"
 
 import { CopyButton } from "@/components/shared/copy-button"
 import { Button } from "@/components/ui/button"
@@ -17,7 +17,7 @@ import {
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
 
-import { useRegisterNode } from "../node-hooks"
+import { useJoinCode, useRegisterNode, useReplaceJoinCode } from "../node-hooks"
 import type { NodeRegistration, NodeSettings } from "../node-types"
 
 const NODE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,49}$/
@@ -40,9 +40,13 @@ export function isNodeSettingsValid(settings: NodeSettings): boolean {
   )
 }
 
-/** Adds a Mac, then shows its agent token once. */
+/**
+ * Shows the join code that setup-mac.sh node asks for, so each Mac adds itself.
+ * Adding a Mac by hand (then showing its agent token once) stays available for unusual setups.
+ */
 export function RegisterNodeDialog() {
   const [open, setOpen] = useState(false)
+  const [isAddingByHand, setIsAddingByHand] = useState(false)
   const [registration, setRegistration] = useState<NodeRegistration | null>(
     null
   )
@@ -51,6 +55,7 @@ export function RegisterNodeDialog() {
     setOpen(isOpen)
     if (!isOpen) {
       setRegistration(null)
+      setIsAddingByHand(false)
     }
   }
 
@@ -73,14 +78,132 @@ export function RegisterNodeDialog() {
             registration={registration}
             onDone={() => changeOpen(false)}
           />
-        ) : open ? (
+        ) : open && isAddingByHand ? (
           <RegisterNodeForm
-            onCancel={() => changeOpen(false)}
+            onCancel={() => setIsAddingByHand(false)}
             onRegistered={setRegistration}
+          />
+        ) : open ? (
+          <JoinCodeView
+            onAddByHand={() => setIsAddingByHand(true)}
+            onDone={() => changeOpen(false)}
           />
         ) : null}
       </DialogContent>
     </Dialog>
+  )
+}
+
+type JoinCodeViewProps = {
+  onAddByHand: () => void
+  onDone: () => void
+}
+
+function JoinCodeView({ onAddByHand, onDone }: JoinCodeViewProps) {
+  const joinCode = useJoinCode({ enabled: true })
+  const replaceJoinCode = useReplaceJoinCode()
+  const [isConfirmingNewCode, setIsConfirmingNewCode] = useState(false)
+  // The portal and the backend share one address, which is what the script asks for.
+  const portalAddress = window.location.origin
+
+  function makeNewCode() {
+    replaceJoinCode.mutate(undefined, {
+      onSuccess: () => setIsConfirmingNewCode(false),
+    })
+  }
+
+  return (
+    <div className="flex flex-col gap-5">
+      <DialogHeader>
+        <DialogTitle>Add Mac</DialogTitle>
+        <DialogDescription>
+          On the Mac, in the Trinity folder, run{" "}
+          <code className="font-mono text-xs">
+            bash setup/setup-mac.sh node
+          </code>
+          . It asks for these two values, then adds the Mac by itself. It
+          shows up here within a minute.
+        </DialogDescription>
+      </DialogHeader>
+      <div className="flex flex-col gap-1.5">
+        <p className="text-xs text-muted-foreground">Portal address</p>
+        <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
+          <code className="min-w-0 flex-1 truncate font-mono text-xs">
+            {portalAddress}
+          </code>
+          <CopyButton text={portalAddress} label="portal address" />
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <p className="text-xs text-muted-foreground">Join code</p>
+        {joinCode.data ? (
+          <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
+            <code className="min-w-0 flex-1 truncate font-mono text-xs">
+              {joinCode.data.code}
+            </code>
+            <CopyButton text={joinCode.data.code} label="join code" />
+          </div>
+        ) : joinCode.error ? (
+          <p role="alert" className="text-sm text-destructive">
+            {joinCode.error.message}
+          </p>
+        ) : (
+          <div className="h-9 animate-pulse rounded-lg bg-muted/60" />
+        )}
+        <p className="text-xs text-muted-foreground">
+          Anyone with this code can add a Mac, so share it like a password.
+        </p>
+      </div>
+      {isConfirmingNewCode ? (
+        <div className="flex flex-col gap-3 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
+          <div className="flex items-start gap-3">
+            <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
+            <p>
+              The current code stops working. Macs that already joined keep
+              working.
+            </p>
+          </div>
+          {replaceJoinCode.error ? (
+            <p role="alert" className="text-destructive">
+              {replaceJoinCode.error.message}
+            </p>
+          ) : null}
+          <div className="flex justify-end gap-2">
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => setIsConfirmingNewCode(false)}
+            >
+              Keep this code
+            </Button>
+            <Button
+              size="sm"
+              onClick={makeNewCode}
+              disabled={replaceJoinCode.isPending}
+            >
+              {replaceJoinCode.isPending ? "Making…" : "Make a new code"}
+            </Button>
+          </div>
+        </div>
+      ) : null}
+      <DialogFooter className="sm:justify-between">
+        <div className="flex gap-2">
+          <Button variant="ghost" onClick={onAddByHand}>
+            Add by hand
+          </Button>
+          {isConfirmingNewCode ? null : (
+            <Button
+              variant="ghost"
+              onClick={() => setIsConfirmingNewCode(true)}
+              disabled={!joinCode.data}
+            >
+              <RefreshCwIcon /> New code
+            </Button>
+          )}
+        </div>
+        <Button onClick={onDone}>Done</Button>
+      </DialogFooter>
+    </div>
   )
 }
 
@@ -101,10 +224,10 @@ function RegisterNodeForm({ onCancel, onRegistered }: RegisterNodeFormProps) {
   return (
     <form onSubmit={submitNode} className="flex flex-col gap-5">
       <DialogHeader>
-        <DialogTitle>Add Mac</DialogTitle>
+        <DialogTitle>Add Mac by hand</DialogTitle>
         <DialogDescription>
-          Register a Mac Studio that runs the Trinity node-agent. You get a
-          token for its settings.
+          For when a Mac cannot use the join code. You get an id and a token
+          to type into setup-mac.sh node.
         </DialogDescription>
       </DialogHeader>
       <NodeSettingsFields settings={settings} onChange={setSettings} />
@@ -115,7 +238,7 @@ function RegisterNodeForm({ onCancel, onRegistered }: RegisterNodeFormProps) {
       ) : null}
       <DialogFooter>
         <Button type="button" variant="outline" onClick={onCancel}>
-          Cancel
+          Back
         </Button>
         <Button
           type="submit"
@@ -143,9 +266,9 @@ function AgentTokenView({
           On that Mac, in the Trinity folder, run{" "}
           <code className="font-mono text-xs">
             bash setup/setup-mac.sh node
-          </code>{" "}
-          and paste these two values when it asks. They let the Mac report to
-          Trinity.
+          </code>
+          , press Enter when it asks for a join code, then paste these two
+          values. They let the Mac report to Trinity.
         </DialogDescription>
       </DialogHeader>
       <div className="flex flex-col gap-1.5">

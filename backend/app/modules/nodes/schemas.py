@@ -101,6 +101,22 @@ class NodeRegistrationResponse(BaseModel):
     agent_token: str
 
 
+class NodeJoinCodeResponse(BaseModel):
+    """The code setup-mac.sh node asks for. Anyone who has it can add a Mac, so it is shown to admins only."""
+
+    code: str
+    created_at: datetime
+
+
+# ── Messages from setup-mac.sh ───────────────────────────────────────────────
+
+
+class NodeJoinRequest(NodeRegistrationRequest):
+    """Sent by setup-mac.sh node: the Mac adds itself with the join code instead of an admin's login."""
+
+    join_code: str
+
+
 # ── Messages between the backend and a node-agent ────────────────────────────
 
 
@@ -111,6 +127,9 @@ class HeartbeatRequest(BaseModel):
     total_memory_in_gigabytes: NotNegativeNumber
     total_disk_in_gigabytes: NotNegativeNumber
     agent_version: str
+    # The Mac's own IP address on the network it reaches the backend through. Older agents leave it out.
+    # Kept as plain text: an address the backend cannot use is ignored, never a reason to refuse the heartbeat.
+    address: str | None = None
 
 
 class VirtualMachineSpecification(BaseModel):

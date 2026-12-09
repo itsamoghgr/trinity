@@ -19,6 +19,11 @@ class Settings(BaseSettings):
     # Empty turns the setup page off. It also stops working by itself once an admin exists.
     first_admin_setup_code: str = ""
 
+    # The first join code for Macs (setup-mac.sh node), created by setup-core-services.sh. The backend
+    # saves it in the database the first time it is needed; admins can replace it in the portal.
+    # Empty: the backend makes up a code, which admins see in the portal.
+    node_join_code: str = ""
+
     # The restricted account on each Mac that ssh passes through to reach a VM (ssh -J).
     ssh_jump_username: str = "trinity-jump"
 

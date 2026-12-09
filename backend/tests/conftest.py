@@ -38,6 +38,7 @@ TEST_DATABASE_NAME = "trinity_test"
 TEST_JWT_SECRET = "a-secret-used-only-by-the-backend-tests-0123456789"
 TEST_SITE_URL = "http://trinity.test"
 TEST_FIRST_ADMIN_SETUP_CODE = "setup-code-used-only-by-the-tests"
+TEST_NODE_JOIN_CODE = "join-code-used-only-by-the-tests"
 
 
 def find_test_database_url() -> str:
@@ -64,6 +65,7 @@ os.environ["SUPABASE_JWT_SECRET"] = TEST_JWT_SECRET
 os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-role-key-is-not-used-by-the-tests"
 os.environ["SITE_URL"] = TEST_SITE_URL
 os.environ["FIRST_ADMIN_SETUP_CODE"] = TEST_FIRST_ADMIN_SETUP_CODE
+os.environ["NODE_JOIN_CODE"] = TEST_NODE_JOIN_CODE
 
 import httpx  # noqa: E402
 from sqlalchemy import select  # noqa: E402

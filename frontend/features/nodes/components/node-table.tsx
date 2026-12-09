@@ -53,7 +53,7 @@ export function NodeTable() {
         <EmptyState
           icon={MonitorIcon}
           title="No Macs yet"
-          description="Add a Mac Studio that runs the Trinity node-agent. Instances are created on it."
+          description="Each Mac adds itself when setup-mac.sh node runs on it, with the join code under Add Mac. Instances are created on them."
         />
       ) : (
         <Table>

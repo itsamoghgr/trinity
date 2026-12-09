@@ -38,6 +38,12 @@ export type NodeSettings = {
 /** Only the fields that are sent are changed. Status can only be set to "maintenance" or back to "online". */
 export type NodeUpdateRequest = Partial<NodeSettings> & { status?: "online" | "maintenance" }
 
+/** The code setup-mac.sh node asks for, so a Mac adds itself. Only admins see it. */
+export type NodeJoinCode = {
+  code: string
+  created_at: string
+}
+
 /** agent_token is shown only once: it goes into the node-agent's settings on that Mac. */
 export type NodeRegistration = {
   node: Node

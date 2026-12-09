@@ -9,7 +9,7 @@ from app.modules.instances import service as instance_service_module
 from app.modules.instances.models import Instance
 from app.modules.nodes.models import Node
 from app.modules.users.models import UserStatus
-from tests.conftest import FAKE_VIRTUAL_MACHINE_IP_ADDRESS, authorization_headers
+from tests.conftest import FAKE_VIRTUAL_MACHINE_IP_ADDRESS, TEST_NODE_JOIN_CODE, authorization_headers
 
 INSTANCES_URL = "/api/instances"
 
@@ -523,6 +523,133 @@ async def test_status_change_restarts_the_timer(
 
     changed_at = datetime.fromisoformat(response.json()["status_changed_at"])
     assert datetime.now(UTC) - changed_at < timedelta(minutes=1)
+
+
+# ── Macs adding themselves with the join code, and following their address ──
+
+
+def join_request(join_code: str = TEST_NODE_JOIN_CODE, name: str = "mac-studio-2") -> dict:
+    """What setup-mac.sh node sends."""
+    return {
+        "join_code": join_code,
+        "name": name,
+        "agent_url": "http://192.168.1.22:7070",
+        "public_address": "192.168.1.22",
+    }
+
+
+def heartbeat_from(address: str | None) -> dict:
+    return {
+        "total_cpu_cores": 24,
+        "total_memory_in_gigabytes": 128,
+        "total_disk_in_gigabytes": 1800,
+        "agent_version": "0.1.0",
+        "address": address,
+    }
+
+
+async def test_a_mac_joins_with_the_join_code_and_reports_with_its_token(client, admin):
+    joined = await client.post("/api/nodes/join", json=join_request())
+
+    assert joined.status_code == 201
+    node_id = joined.json()["node"]["id"]
+    heartbeat = await client.post(
+        f"/api/nodes/{node_id}/heartbeat",
+        json=heartbeat_from("192.168.1.22"),
+        headers={"Authorization": f"Bearer {joined.json()['agent_token']}"},
+    )
+    assert heartbeat.json()["status"] == "online"
+    audit = await client.get("/api/audit-logs?target_type=node", headers=authorization_headers(admin))
+    assert audit.json()["entries"][0]["action"] == "node.joined"
+    assert audit.json()["entries"][0]["actor_user_id"] is None
+
+
+async def test_a_wrong_join_code_is_refused(client, admin):
+    # Read before the refused request: its rollback would expire the admin's row in the test session.
+    admin_headers = authorization_headers(admin)
+
+    response = await client.post("/api/nodes/join", json=join_request(join_code="guessed"))
+
+    assert response.status_code == 401
+    listed = await client.get("/api/nodes", headers=admin_headers)
+    assert listed.json() == []
+
+
+async def test_a_mac_cannot_join_under_a_name_already_taken(client, make_node):
+    await make_node(name="mac-studio-2")
+
+    response = await client.post("/api/nodes/join", json=join_request(name="mac-studio-2"))
+
+    assert response.status_code == 409
+
+
+async def test_admins_see_the_join_code_from_the_install(client, admin, employee):
+    shown = await client.get("/api/nodes/join-code", headers=authorization_headers(admin))
+    refused = await client.get("/api/nodes/join-code", headers=authorization_headers(employee))
+
+    assert shown.json()["code"] == TEST_NODE_JOIN_CODE
+    assert refused.status_code == 403
+
+
+async def test_a_new_join_code_stops_the_old_one(client, admin):
+    # Read before the refused request: its rollback would expire the admin's row in the test session.
+    admin_headers = authorization_headers(admin)
+    replaced = await client.post("/api/nodes/join-code", headers=admin_headers)
+    new_code = replaced.json()["code"]
+
+    with_old_code = await client.post("/api/nodes/join", json=join_request())
+    with_new_code = await client.post("/api/nodes/join", json=join_request(join_code=new_code))
+
+    assert new_code != TEST_NODE_JOIN_CODE
+    assert with_old_code.status_code == 401
+    assert with_new_code.status_code == 201
+    shown = await client.get("/api/nodes/join-code", headers=admin_headers)
+    assert shown.json()["code"] == new_code
+
+
+async def test_a_mac_with_a_new_ip_address_is_followed(client, admin, database_session):
+    joined = await client.post("/api/nodes/join", json=join_request())
+    node_id = joined.json()["node"]["id"]
+
+    heartbeat = await client.post(
+        f"/api/nodes/{node_id}/heartbeat",
+        json=heartbeat_from("192.168.1.57"),
+        headers={"Authorization": f"Bearer {joined.json()['agent_token']}"},
+    )
+
+    assert heartbeat.json()["agent_url"] == "http://192.168.1.57:7070"
+    assert heartbeat.json()["public_address"] == "192.168.1.57"
+    audit = await client.get("/api/audit-logs?target_type=node", headers=authorization_headers(admin))
+    latest_entry = audit.json()["entries"][0]
+    assert latest_entry["action"] == "node.address_changed"
+    assert latest_entry["details"]["public_address"] == {"from": "192.168.1.22", "to": "192.168.1.57"}
+
+
+async def test_host_names_and_unusable_addresses_are_kept(client, make_node):
+    # make_node uses host names (mac-studio-1.test), which an admin typed in on purpose.
+    node = await make_node()
+
+    for address in ["192.168.1.57", "127.0.0.1", "not an address", None]:
+        response = await client.post(
+            f"/api/nodes/{node.id}/heartbeat",
+            json=heartbeat_from(address),
+            headers={"Authorization": f"Bearer {node.agent_token}"},
+        )
+        assert response.status_code == 200
+        assert response.json()["agent_url"] == "http://mac-studio-1.test:7070"
+        assert response.json()["public_address"] == "mac-studio-1.test"
+
+
+async def test_a_loopback_address_is_never_followed(client):
+    joined = await client.post("/api/nodes/join", json=join_request())
+
+    heartbeat = await client.post(
+        f"/api/nodes/{joined.json()['node']['id']}/heartbeat",
+        json=heartbeat_from("127.0.0.1"),
+        headers={"Authorization": f"Bearer {joined.json()['agent_token']}"},
+    )
+
+    assert heartbeat.json()["agent_url"] == "http://192.168.1.22:7070"
 
 
 # ── Removing a Mac ───────────────────────────────────────────────────────────

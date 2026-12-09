@@ -102,6 +102,8 @@ services:
       SITE_URL: ${SITE_URL}
       # The code in the first-admin setup link. Empty turns the setup page off.
       FIRST_ADMIN_SETUP_CODE: ${FIRST_ADMIN_SETUP_CODE:-}
+      # The first join code for Macs (setup-mac.sh node). Admins can replace it in the portal.
+      NODE_JOIN_CODE: ${NODE_JOIN_CODE:-}
 
   celery-worker:
     build:

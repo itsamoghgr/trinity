@@ -3,8 +3,10 @@ Only NodeStatusService uses this repository."""
 
 import os
 import shutil
+import socket
 import subprocess
 from pathlib import Path
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -41,6 +43,22 @@ class NodeStatusRepository:
         """Size of the disk that holds Tart's VMs."""
         folder = self.tart_storage_folder if self.tart_storage_folder.exists() else Path.home()
         return shutil.disk_usage(folder).total
+
+    def find_own_address(self) -> str | None:
+        """The IP address this Mac uses to reach the backend: the one the backend can reach it on.
+
+        Connecting a UDP socket sends nothing; it only makes macOS choose the network and the address
+        it would use, which works the same on Ethernet, Wi-Fi and Tart's private network.
+        """
+        backend_url = urlsplit(self.backend_url)
+        if not backend_url.hostname:
+            return None
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp_socket:
+                udp_socket.connect((backend_url.hostname, backend_url.port or 80))
+                return udp_socket.getsockname()[0]
+        except OSError:
+            return None
 
     async def send_heartbeat(self, report: dict) -> None:
         async with httpx.AsyncClient(timeout=HEARTBEAT_TIMEOUT_IN_SECONDS) as client:

@@ -48,8 +48,14 @@ class AuditAction(StrEnum):
     ROLE_DELETED = "role.deleted"
 
     NODE_REGISTERED = "node.registered"
+    # A Mac that added itself with the join code (setup-mac.sh node); no actor.
+    NODE_JOINED = "node.joined"
     NODE_UPDATED = "node.updated"
+    # The Mac reported a new IP address and Trinity followed it; no actor.
+    NODE_ADDRESS_CHANGED = "node.address_changed"
     NODE_REMOVED = "node.removed"
+    # An admin made a new join code; target_id is empty.
+    NODE_JOIN_CODE_REPLACED = "node.join_code_replaced"
 
     ACCESS_REQUEST_APPROVED = "access_request.approved"
     ACCESS_REQUEST_REJECTED = "access_request.rejected"

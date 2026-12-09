@@ -2,15 +2,15 @@
 # Sets up a Mac Studio for Trinity. Run it from the Trinity folder on that Mac, as the user who
 # stays logged in on it (not root; it asks for your password when it needs admin rights).
 #
-#   setup/setup-mac.sh core    Mac #1 only, once: creates the trinity-core Linux VM and starts
-#                              the portal, backend and database inside it, then prints the
-#                              setup link where the first admin fills in their name, email and password.
-#   setup/setup-mac.sh node    Every Mac, Mac #1 included: installs the node-agent (which creates
-#                              the instances' VMs) and the trinity-jump account that ssh passes through.
+#   setup/setup-mac.sh core    Mac #1 only: creates the trinity-core Linux VM and starts the portal,
+#                              backend and database inside it, prints the setup link where the first
+#                              admin fills in their name, email and password, then does "node" for Mac #1.
+#   setup/setup-mac.sh node    Every other Mac: joins Trinity with the join code (Admin › Macs › Add Mac),
+#                              installs the node-agent (which creates the instances' VMs) and the
+#                              trinity-jump account that ssh passes through.
 #
-# Order on Mac #1: core, then register the Mac in the portal (Admin › Macs), then node.
-# On Mac #2 and #3: register each in the portal, then node.
-# Both are safe to run again, for example to install a newer version of Trinity.
+# Order: core on Mac #1, then node on Mac #2 and #3. Both are safe to run again, for example to install
+# a newer version of Trinity: a Mac that already joined keeps its place.
 
 set -euo pipefail
 
@@ -275,51 +275,135 @@ set_up_core() {
 
     printf 'http://%s\n' "$core_ip_address" > "$core_address_file"
 
-    local mac_ip_address public_address
-    if [ "$network_interface" = "nat" ]; then
-        # Seen from inside trinity-core, this Mac is the first address of Tart's private network.
-        mac_ip_address="${core_ip_address%.*}.1"
-        public_address="localhost"
-    else
-        mac_ip_address="$(ipconfig getifaddr "$network_interface" || echo "<this Mac's address>")"
-        public_address="$mac_ip_address"
-    fi
-    say "Done. Next steps:"
-    note "1. Open the setup link above and fill in your name, email and password (you become the admin)"
-    note "2. Admin › Macs › Register this Mac:"
-    note "     agent URL       http://$mac_ip_address:$node_agent_port"
-    note "     public address  $public_address"
-    note "     reserve at least 6 cores, 16 GB memory and 130 GB disk: trinity-core uses"
-    note "     $core_virtual_machine_cpu_cores cores, $((core_virtual_machine_memory_in_megabytes / 1024)) GB and $core_virtual_machine_disk_in_gigabytes GB of it."
-    note "3. Run: setup/setup-mac.sh node"
+    local join_code
+    join_code="$(tart exec "$core_virtual_machine_name" sudo sed -n 's/^NODE_JOIN_CODE=//p' /opt/trinity/deploy/.env)"
+    [ -n "$join_code" ] || fail "Could not read the join code from $core_virtual_machine_name (/opt/trinity/deploy/.env)."
+
+    say "Now this Mac joins Trinity as the first Mac, which runs instances too"
+    set_up_node "http://$core_ip_address" "$join_code"
+
+    say "All set. Next steps:"
+    note "1. Open the setup link above and fill in your name, email and password (you become the admin)."
+    note "2. On each other Mac, in the Trinity folder, run: setup/setup-mac.sh node"
+    note "   It asks for the portal address and the join code:"
+    note "     portal address  http://$core_ip_address"
+    note "     join code       $join_code"
+    note "   Both are also in the portal under Admin › Macs › Add Mac."
 }
 
 # ── node: the node-agent and the trinity-jump account ────────────────────────
 
+# Sets own_ip_address to this Mac's address on the network it reaches the given host through:
+# the address trinity-core reaches this Mac on (Ethernet, Wi-Fi, or Tart's private network with nat).
+find_own_ip_address() {
+    local host="$1" interface
+    interface="$(route -n get "$host" 2>/dev/null | awk '/interface:/ { print $2 }')"
+    own_ip_address=""
+    [ -n "$interface" ] && own_ip_address="$(ifconfig "$interface" 2>/dev/null | awk '/inet / { print $2; exit }')"
+    [ -n "$own_ip_address" ]
+}
+
+# This Mac's name in Trinity: its local host name (Mac-Studio-2), as lowercase letters, numbers and dashes.
+suggest_node_name() {
+    local name
+    name="$(scutil --get LocalHostName 2>/dev/null | tr '[:upper:]' '[:lower:]' | tr -c 'a-z0-9\n-' '-' | cut -c 1-50)"
+    case "$name" in
+        [a-z]*) printf '%s' "$name" ;;
+        *) printf 'mac-%s' "${name:-studio}" | cut -c 1-50 ;;
+    esac
+}
+
+# Whether the backend accepts this id and token (the jump-keys address answers only the Mac's own token).
+backend_accepts_node() {
+    local backend_url="$1" node_id="$2" agent_token="$3"
+    [ "$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 \
+        --header "Authorization: Bearer $agent_token" \
+        "$backend_url/api/instances/ssh-jump-keys?node_id=$node_id")" = "200" ]
+}
+
+# Adds this Mac to Trinity with the join code. Sets node_id and agent_token.
+join_trinity() {
+    local backend_url="$1" join_code="$2" node_name="$3" host reserved_cpu_cores=2 reserved_memory_in_gigabytes=8 reserved_disk_in_gigabytes=50
+    host="${backend_url#*://}"
+    host="${host%%/*}"
+    host="${host%%:*}"
+    find_own_ip_address "$host" || fail "Could not find this Mac's address on the network that reaches $host."
+    note "This Mac's address: $own_ip_address (Trinity follows it by itself if it changes)"
+
+    # trinity-core runs on this Mac, so its share is kept free for it, on top of what macOS needs.
+    if tart list --format json 2>/dev/null | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""; then
+        reserved_cpu_cores=$((2 + core_virtual_machine_cpu_cores))
+        reserved_memory_in_gigabytes=$((8 + core_virtual_machine_memory_in_megabytes / 1024))
+        reserved_disk_in_gigabytes=$((50 + core_virtual_machine_disk_in_gigabytes))
+        note "Keeping $reserved_cpu_cores cores, $reserved_memory_in_gigabytes GB memory and $reserved_disk_in_gigabytes GB disk free for macOS and $core_virtual_machine_name."
+    fi
+
+    local response_file answer_status
+    response_file="$(mktemp)"
+    while true; do
+        answer_status="$(curl --silent --output "$response_file" --write-out '%{http_code}' --max-time 20 \
+            --header "Content-Type: application/json" \
+            --data "{\"join_code\": \"$join_code\", \"name\": \"$node_name\",
+                     \"agent_url\": \"http://$own_ip_address:$node_agent_port\", \"public_address\": \"$own_ip_address\",
+                     \"reserved_cpu_cores\": $reserved_cpu_cores,
+                     \"reserved_memory_in_gigabytes\": $reserved_memory_in_gigabytes,
+                     \"reserved_disk_in_gigabytes\": $reserved_disk_in_gigabytes}" \
+            "$backend_url/api/nodes/join")" || true
+        case "$answer_status" in
+            201) break ;;
+            409) node_name="$(ask "A Mac named $node_name is already in Trinity. Another name for this one")" ;;
+            401) rm -f "$response_file"; fail "The portal refused the join code. Copy it again from Admin › Macs › Add Mac." ;;
+            422) rm -f "$response_file"; fail "The portal refused these details: $(cat "$response_file" 2>/dev/null)" ;;
+            *) rm -f "$response_file"; fail "Could not reach the portal at $backend_url (answer: ${answer_status:-none})." ;;
+        esac
+    done
+    node_id="$(plutil -extract node.id raw -o - "$response_file")"
+    agent_token="$(plutil -extract agent_token raw -o - "$response_file")"
+    rm -f "$response_file"
+    note "Added to Trinity as $node_name."
+}
+
+# Arguments, only when "core" continues here on Mac #1: the portal address and the join code.
 set_up_node() {
+    local backend_url="${1:-}" join_code="${2:-}"
+    step_number=0
     total_steps=6
     step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
 
-    step "Connecting this Mac to Trinity"
-    note "Register this Mac in the portal first (Admin › Macs). It shows the Mac's id and agent token once."
-    local backend_url node_id agent_token suggested_backend_url=""
-    [ -f "$core_address_file" ] && suggested_backend_url="$(cat "$core_address_file")"
-    backend_url="$(ask "Portal address, for example http://192.168.1.50" "$suggested_backend_url")"
-    backend_url="${backend_url%/}"
-    node_id="$(ask "This Mac's id")"
-    agent_token="$(ask_secret "This Mac's agent token (not shown while typing)")"
-
-    # The jump-keys address needs this Mac's id and token, so it checks both before anything is installed.
-    local check_status
-    check_status="$(curl --silent --output /dev/null --write-out '%{http_code}' --max-time 10 \
-        --header "Authorization: Bearer $agent_token" \
-        "$backend_url/api/instances/ssh-jump-keys?node_id=$node_id")" || true
-    case "$check_status" in
-        200) note "The portal accepted this Mac's id and token." ;;
-        401) fail "The portal does not accept this id and token. Copy them again from Admin › Macs." ;;
-        *) fail "Could not reach the portal at $backend_url (answer: ${check_status:-none})." ;;
-    esac
+    step "Joining Trinity"
+    local node_id="" agent_token="" saved_backend_url=""
+    if [ -f "$node_agent_folder/.env" ]; then
+        saved_backend_url="$(sed -n 's/^BACKEND_URL=//p' "$node_agent_folder/.env")"
+        node_id="$(sed -n 's/^NODE_ID=//p' "$node_agent_folder/.env")"
+        agent_token="$(sed -n 's/^AGENT_TOKEN=//p' "$node_agent_folder/.env")"
+    fi
+    # Running the script again (for example to install a newer version) keeps the Mac it already is.
+    if [ -n "$saved_backend_url" ] && { [ -z "$backend_url" ] || [ "$backend_url" = "$saved_backend_url" ]; } \
+            && backend_accepts_node "$saved_backend_url" "$node_id" "$agent_token"; then
+        backend_url="$saved_backend_url"
+        note "This Mac is already in Trinity (id $node_id); keeping it."
+    else
+        if [ -z "$backend_url" ]; then
+            local suggested_backend_url=""
+            [ -f "$core_address_file" ] && suggested_backend_url="$(cat "$core_address_file")"
+            note "The portal address and join code are in the portal: Admin › Macs › Add Mac."
+            backend_url="$(ask "Portal address, for example http://192.168.1.50" "$suggested_backend_url")"
+            backend_url="${backend_url%/}"
+            join_code="$(ask "Join code (press Enter if an admin added this Mac by hand)")"
+        fi
+        join_code="$(printf '%s' "$join_code" | tr -d '[:space:]')"
+        if [ -n "$join_code" ]; then
+            [[ "$join_code" =~ ^[A-Za-z0-9_-]+$ ]] || fail "That does not look like a join code. Copy it again from Admin › Macs › Add Mac."
+            join_trinity "$backend_url" "$join_code" "$(suggest_node_name)"
+        else
+            node_id="$(ask "This Mac's id")"
+            agent_token="$(ask_secret "This Mac's agent token (not shown while typing)")"
+            backend_accepts_node "$backend_url" "$node_id" "$agent_token" \
+                || fail "The portal at $backend_url does not accept this id and token. Copy them again from Admin › Macs."
+            note "The portal accepted this Mac's id and token."
+        fi
+    fi
 
     step "Getting the Ubuntu image for instances"
     note "Done now, so the first person who creates an instance does not wait for it."

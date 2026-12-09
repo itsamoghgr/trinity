@@ -48,3 +48,16 @@ class Node(CreatedAndUpdatedAtColumns, Base):
 
     agent_version: Mapped[str | None]
     last_heartbeat_at: Mapped[datetime | None]
+
+
+class NodeJoinCode(Base):
+    """The code that lets a Mac add itself to Trinity (setup-mac.sh node). Only ever one row:
+    making a new code replaces it, so the old one stops working."""
+
+    __tablename__ = "node_join_codes"
+    __table_args__ = (CheckConstraint("id = 1", name="only_one_row"),)
+
+    id: Mapped[int] = mapped_column(primary_key=True, server_default=text("1"))
+    # Stored as is (not hashed) because admins see it in the portal, like an agent token.
+    code: Mapped[str]
+    created_at: Mapped[datetime]

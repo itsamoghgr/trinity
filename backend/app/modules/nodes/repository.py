@@ -13,7 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ExternalServiceError
-from app.modules.nodes.models import Node
+from app.modules.nodes.models import Node, NodeJoinCode
 
 AGENT_REQUEST_TIMEOUT_IN_SECONDS = 30
 
@@ -53,6 +53,15 @@ class NodeRepository:
     async def delete_node(self, node: Node) -> None:
         await self.database_session.delete(node)
         await self.database_session.flush()
+
+    async def get_join_code(self) -> NodeJoinCode | None:
+        return await self.database_session.get(NodeJoinCode, 1)
+
+    async def save_join_code(self, join_code: NodeJoinCode) -> NodeJoinCode:
+        """Adds the row the first time; after that the same row is changed."""
+        self.database_session.add(join_code)
+        await self.database_session.flush()
+        return join_code
 
     async def _save_changes(self, conflict_message: str) -> None:
         try:

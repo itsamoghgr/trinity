@@ -5,14 +5,15 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useHasPermission } from "@/features/profile/profile-hooks"
 import { useSession } from "@/features/session/session-hooks"
 
-import { fetchNodes, registerNode, removeNode, updateNode } from "./node-api"
-import type { Node, NodeRegistration } from "./node-types"
+import { fetchJoinCode, fetchNodes, registerNode, removeNode, replaceJoinCode, updateNode } from "./node-api"
+import type { Node, NodeJoinCode, NodeRegistration } from "./node-types"
 
 /** Node-agents send a heartbeat every 30 seconds, so refreshing as often keeps status and capacity current. */
 const SECONDS_BETWEEN_REFRESHES = 30
 
 const nodeQueryKeys = {
   allNodes: ["nodes"] as const,
+  joinCode: ["nodes", "join-code"] as const,
 }
 
 /** The office Macs. Only loads for people allowed to see them. */
@@ -64,4 +65,17 @@ export function useRemoveNode() {
 
 export function useUpdateNode() {
   return useMutation({ mutationFn: updateNode, onSuccess: useShowUpdatedNode() })
+}
+
+/** The join code a Mac needs to add itself. Only loads when asked for (the Add Mac dialog is open). */
+export function useJoinCode({ enabled }: { enabled: boolean }) {
+  return useQuery({ queryKey: nodeQueryKeys.joinCode, queryFn: fetchJoinCode, enabled })
+}
+
+export function useReplaceJoinCode() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: replaceJoinCode,
+    onSuccess: (joinCode: NodeJoinCode) => queryClient.setQueryData(nodeQueryKeys.joinCode, joinCode),
+  })
 }

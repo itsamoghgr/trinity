@@ -5,18 +5,22 @@ Other modules call this service. They never use this module's repository or mode
 Changes are recorded with AuditLogService, which depends on no other module.
 """
 
+import ipaddress
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from urllib.parse import urlsplit
 
 from app.core.errors import AuthenticationError, ConflictError, InvalidRequestError, NotFoundError
 from app.modules.audit_logs.schemas import AuditAction, AuditActor
 from app.modules.audit_logs.service import AuditLogService
-from app.modules.nodes.models import Node
+from app.modules.nodes.models import Node, NodeJoinCode
 from app.modules.nodes.repository import NodeRepository
 from app.modules.nodes.schemas import (
     CapacityRequest,
     HeartbeatRequest,
+    NodeJoinCodeResponse,
+    NodeJoinRequest,
     NodeRegistrationRequest,
     NodeRegistrationResponse,
     NodeResponse,
@@ -39,6 +43,33 @@ class NodeService:
     # ── Managing nodes ───────────────────────────────────────────────────────
 
     async def register_node(self, request: NodeRegistrationRequest, actor: AuditActor) -> NodeRegistrationResponse:
+        """An admin adds a Mac by hand in the portal."""
+        return await self._add_node(request, actor, AuditAction.NODE_REGISTERED)
+
+    async def join_node(self, request: NodeJoinRequest, first_join_code: str) -> NodeRegistrationResponse:
+        """A Mac adds itself (setup-mac.sh node). The join code stands in for an admin's login."""
+        join_code = await self._get_or_create_join_code(first_join_code)
+        if not secrets.compare_digest(join_code.code, request.join_code.strip()):
+            raise AuthenticationError("Wrong join code. Copy it again from Admin › Macs › Add Mac.")
+        return await self._add_node(request, None, AuditAction.NODE_JOINED)
+
+    async def get_join_code(self, first_join_code: str) -> NodeJoinCodeResponse:
+        join_code = await self._get_or_create_join_code(first_join_code)
+        return NodeJoinCodeResponse(code=join_code.code, created_at=join_code.created_at)
+
+    async def replace_join_code(self, first_join_code: str, actor: AuditActor) -> NodeJoinCodeResponse:
+        """A new code; the old one stops working. Macs that already joined are not affected."""
+        join_code = await self._get_or_create_join_code(first_join_code)
+        join_code.code = self._new_join_code()
+        join_code.created_at = datetime.now(UTC)
+        saved_join_code = await self.node_repository.save_join_code(join_code)
+        # The code is a secret, so it is never written to the log.
+        await self.audit_log_service.record(actor, AuditAction.NODE_JOIN_CODE_REPLACED, None, "join code")
+        return NodeJoinCodeResponse(code=saved_join_code.code, created_at=saved_join_code.created_at)
+
+    async def _add_node(
+        self, request: NodeRegistrationRequest, actor: AuditActor | None, action: AuditAction
+    ) -> NodeRegistrationResponse:
         agent_token = secrets.token_urlsafe(32)
         node = await self.node_repository.add_node(
             Node(
@@ -54,7 +85,7 @@ class NodeService:
         )
         # The agent token is a secret, so it is never written to the log.
         await self.audit_log_service.record(
-            actor, AuditAction.NODE_REGISTERED, node.id, node.name,
+            actor, action, node.id, node.name,
             {"agent_url": node.agent_url, "public_address": node.public_address},
         )
         return NodeRegistrationResponse(node=self._to_response(node), agent_token=agent_token)
@@ -118,7 +149,37 @@ class NodeService:
         node.last_heartbeat_at = datetime.now(UTC)
         if node.status != NodeStatus.MAINTENANCE:
             node.status = NodeStatus.ONLINE.value
+        if report.address is not None:
+            await self._follow_reported_address(node, report.address)
         return self._to_response(await self.node_repository.save_node(node))
+
+    async def _follow_reported_address(self, node: Node, reported_address: str) -> None:
+        """Keeps the agent URL and the ssh address current when the Mac's IP address changes (a new DHCP lease).
+
+        Only addresses given as an IP address follow; a host name an admin typed in is kept as it is.
+        Addresses the other Macs cannot use (this Mac's loopback, for example while developing) are ignored.
+        """
+        try:
+            address = ipaddress.IPv4Address(reported_address)
+        except ValueError:
+            return
+        if address.is_loopback or address.is_unspecified or address.is_link_local:
+            return
+
+        values_before = {"agent_url": node.agent_url, "public_address": node.public_address}
+        agent_url = urlsplit(node.agent_url)
+        if self._is_ip_address(agent_url.hostname or ""):
+            port = f":{agent_url.port}" if agent_url.port else ""
+            node.agent_url = f"{agent_url.scheme}://{address}{port}"
+        if self._is_ip_address(node.public_address):
+            node.public_address = str(address)
+
+        values_after = {"agent_url": node.agent_url, "public_address": node.public_address}
+        described_changes = self.audit_log_service.describe_changes(values_before, values_after)
+        if described_changes:
+            await self.audit_log_service.record(
+                None, AuditAction.NODE_ADDRESS_CHANGED, node.id, node.name, described_changes
+            )
 
     async def authenticate_agent(self, node_id: uuid.UUID, agent_token: str | None) -> NodeResponse:
         """For requests a Mac makes with its agent token instead of a user login."""
@@ -236,6 +297,27 @@ class NodeService:
             and self._free_memory_in_gigabytes(node) >= size.memory_in_gigabytes
             and self._free_disk_in_gigabytes(node) >= size.disk_in_gigabytes
         )
+
+    @staticmethod
+    def _is_ip_address(text: str) -> bool:
+        try:
+            ipaddress.ip_address(text)
+        except ValueError:
+            return False
+        return True
+
+    @staticmethod
+    def _new_join_code() -> str:
+        return secrets.token_hex(16)
+
+    async def _get_or_create_join_code(self, first_join_code: str) -> NodeJoinCode:
+        """The saved code. The first time, the one from the install (NODE_JOIN_CODE), or a new one."""
+        join_code = await self.node_repository.get_join_code()
+        if join_code is None:
+            join_code = await self.node_repository.save_join_code(
+                NodeJoinCode(code=first_join_code.strip() or self._new_join_code(), created_at=datetime.now(UTC))
+            )
+        return join_code
 
     async def _get_node_with_agent_token(self, node_id: uuid.UUID, agent_token: str | None) -> Node:
         node = await self.node_repository.get_node_by_id(node_id)

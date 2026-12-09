@@ -5,9 +5,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
+from app.core.configuration import Settings, get_settings
 from app.modules.nodes.dependencies import get_agent_token, get_node_service
 from app.modules.nodes.schemas import (
     HeartbeatRequest,
+    NodeJoinCodeResponse,
+    NodeJoinRequest,
     NodeRegistrationRequest,
     NodeRegistrationResponse,
     NodeResponse,
@@ -23,6 +26,7 @@ router = APIRouter(prefix="/api/nodes", tags=["nodes"])
 NodeServiceDependency = Annotated[NodeService, Depends(get_node_service)]
 NodeViewer = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.NODES_VIEW))]
 NodeManager = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.NODES_MANAGE))]
+SettingsDependency = Annotated[Settings, Depends(get_settings)]
 
 
 @router.get("", response_model=list[NodeResponse])
@@ -35,6 +39,28 @@ async def register_node(
     request: NodeRegistrationRequest, node_manager: NodeManager, node_service: NodeServiceDependency
 ):
     return await node_service.register_node(request, node_manager)
+
+
+# These come before /{node_id}, which would otherwise read "join" and "join-code" as a Mac's id.
+
+
+@router.post("/join", response_model=NodeRegistrationResponse, status_code=status.HTTP_201_CREATED)
+async def join_node(request: NodeJoinRequest, settings: SettingsDependency, node_service: NodeServiceDependency):
+    """Called by setup-mac.sh node: the Mac adds itself with the join code instead of a user login."""
+    return await node_service.join_node(request, settings.node_join_code)
+
+
+@router.get("/join-code", response_model=NodeJoinCodeResponse)
+async def get_join_code(node_manager: NodeManager, settings: SettingsDependency, node_service: NodeServiceDependency):
+    return await node_service.get_join_code(settings.node_join_code)
+
+
+@router.post("/join-code", response_model=NodeJoinCodeResponse)
+async def replace_join_code(
+    node_manager: NodeManager, settings: SettingsDependency, node_service: NodeServiceDependency
+):
+    """A new join code; the old one stops working."""
+    return await node_service.replace_join_code(settings.node_join_code, node_manager)
 
 
 @router.get("/{node_id}", response_model=NodeResponse)

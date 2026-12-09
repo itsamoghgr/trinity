@@ -97,6 +97,8 @@ else
 fi
 # New installs, and installs from before the setup page, get a code for the first-admin link.
 grep -q "^FIRST_ADMIN_SETUP_CODE=." "$environment_file" || set_setting FIRST_ADMIN_SETUP_CODE "$(openssl rand -hex 16)"
+# The first join code for Macs. setup-mac.sh core reads it from here to join Mac #1 by itself.
+grep -q "^NODE_JOIN_CODE=." "$environment_file" || set_setting NODE_JOIN_CODE "$(openssl rand -hex 16)"
 
 # ── Start everything ─────────────────────────────────────────────────────────
 
