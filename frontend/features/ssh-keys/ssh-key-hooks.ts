@@ -2,6 +2,7 @@
 
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 
+import { useReloadInstances } from "@/features/instances/instance-hooks"
 import { useSession } from "@/features/session/session-hooks"
 
 import { addSshKey, deleteSshKey, fetchMySshKeys } from "./ssh-key-api"
@@ -27,10 +28,13 @@ export function useAddSshKey() {
   })
 }
 
+/** Deleting a key also takes it out of my instances, so their keys are reloaded too. */
 export function useDeleteSshKey() {
   const queryClient = useQueryClient()
+  const reloadInstances = useReloadInstances()
   return useMutation({
     mutationFn: deleteSshKey,
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: sshKeyQueryKeys.mySshKeys }),
+    onSuccess: () =>
+      Promise.all([queryClient.invalidateQueries({ queryKey: sshKeyQueryKeys.mySshKeys }), reloadInstances()]),
   })
 }

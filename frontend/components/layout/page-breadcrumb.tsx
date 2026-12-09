@@ -13,7 +13,8 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 
-/** The readable name of each part of an address. Parts not listed here are left out of the trail. */
+/** The readable name of each part of an address. Parts not listed here are left out of the trail,
+ * except an id after one of these (see ITEM_TITLES). */
 const PAGE_TITLES: Record<string, string> = {
   instances: "Instances",
   settings: "Settings",
@@ -28,6 +29,11 @@ const PAGE_TITLES: Record<string, string> = {
   "audit-log": "Audit log",
 }
 
+/** What one item is called when its id follows a list in the address, for example /instances/<id>. */
+const ITEM_TITLES: Record<string, string> = {
+  instances: "Instance",
+}
+
 type Crumb = { title: string; href: string }
 
 function buildCrumbs(pathname: string): Crumb[] {
@@ -37,7 +43,7 @@ function buildCrumbs(pathname: string): Crumb[] {
   }
   return addressParts
     .map((part, index) => ({
-      title: PAGE_TITLES[part],
+      title: PAGE_TITLES[part] ?? (index > 0 ? ITEM_TITLES[addressParts[index - 1]] : undefined),
       href: `/${addressParts.slice(0, index + 1).join("/")}`,
     }))
     .filter((crumb): crumb is Crumb => crumb.title !== undefined)

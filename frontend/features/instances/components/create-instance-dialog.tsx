@@ -2,6 +2,7 @@
 
 import { useState } from "react"
 import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { PlusIcon, TriangleAlertIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -23,6 +24,7 @@ import { useMySshKeys } from "@/features/ssh-keys/ssh-key-hooks"
 import { useCreateInstance, useInstanceImages, useMyInstanceUsage, useMyInstances } from "../instance-hooks"
 import type { InstanceSize } from "../instance-types"
 import { fitsWithin, InstanceSizePicker, SIZE_PRESETS, type SizePresetName } from "./instance-size-picker"
+import { InstanceSshKeyPicker } from "./instance-ssh-key-picker"
 
 const INSTANCE_NAME_PATTERN = /^[a-z][a-z0-9-]{0,39}$/
 
@@ -47,7 +49,7 @@ export function CreateInstanceDialog({ trigger }: { trigger?: React.ReactNode })
           </Button>
         )}
       </DialogTrigger>
-      <DialogContent className="sm:max-w-lg">
+      <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
         {/* Mounted only while open, so the form starts fresh every time. */}
         {open ? <CreateInstanceForm onDone={() => setOpen(false)} /> : null}
       </DialogContent>
@@ -56,6 +58,7 @@ export function CreateInstanceDialog({ trigger }: { trigger?: React.ReactNode })
 }
 
 function CreateInstanceForm({ onDone }: { onDone: () => void }) {
+  const router = useRouter()
   const { data: instances = [] } = useMyInstances()
   const { data: images = [] } = useInstanceImages()
   const { data: sshKeys } = useMySshKeys()
@@ -68,6 +71,8 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
   const [chosenImageId, setChosenImageId] = useState<string | undefined>(undefined)
   const [presetName, setPresetName] = useState<SizePresetName>("small")
   const [size, setSize] = useState<InstanceSize>(SIZE_PRESETS.small)
+  // Empty (null) until the person changes the ticks: then all of their keys are chosen.
+  const [pickedSshKeyIds, setPickedSshKeyIds] = useState<string[] | null>(null)
 
   const imageId = chosenImageId ?? images[0]?.id
   const image = images.find((candidate) => candidate.id === imageId)
@@ -85,9 +90,16 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
   const hasNoInstancesLeft = usage && maximumInstances !== null ? usage.used.instances >= maximumInstances : false
   const describeLeftOver = (amount: number, unit: string) => (amount === Infinity ? `no limit ${unit}` : `${amount} ${unit}`)
   const hasNoSshKeys = sshKeys !== undefined && sshKeys.length === 0
+  const chosenSshKeyIds = pickedSshKeyIds ?? (sshKeys ?? []).map((sshKey) => sshKey.id)
+  const hasNoKeyChosen = !hasNoSshKeys && sshKeys !== undefined && chosenSshKeyIds.length === 0
   const isNameValid = INSTANCE_NAME_PATTERN.test(name)
   const canCreate =
-    isNameValid && image !== undefined && fitsWithin(size, remaining) && !hasNoInstancesLeft && !createInstance.isPending
+    isNameValid &&
+    image !== undefined &&
+    fitsWithin(size, remaining) &&
+    !hasNoInstancesLeft &&
+    !hasNoKeyChosen &&
+    !createInstance.isPending
 
   function submitInstance(event: React.FormEvent) {
     event.preventDefault()
@@ -95,11 +107,13 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
       return
     }
     createInstance.mutate(
-      { name, image_id: imageId, ...size },
+      { name, image_id: imageId, ...size, ...(sshKeys && sshKeys.length > 0 ? { ssh_key_ids: chosenSshKeyIds } : {}) },
       {
         onSuccess: (instance) => {
           toast.success(`Creating "${instance.name}". This takes a minute or two.`)
           onDone()
+          // Its page shows each step while it is being created.
+          router.push(`/instances/${instance.id}`)
         },
       }
     )
@@ -180,6 +194,22 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
           }}
         />
       </div>
+
+      {sshKeys && sshKeys.length > 1 ? (
+        <div className="flex flex-col gap-2">
+          <Label>SSH keys that may log in</Label>
+          <InstanceSshKeyPicker
+            sshKeys={sshKeys}
+            chosenSshKeyIds={chosenSshKeyIds}
+            onChange={setPickedSshKeyIds}
+          />
+          <p className={hasNoKeyChosen ? "text-xs text-destructive" : "text-xs text-muted-foreground"}>
+            {hasNoKeyChosen
+              ? "Choose at least one key, or you cannot log in."
+              : "You can change this later on the instance's page."}
+          </p>
+        </div>
+      ) : null}
 
       {hasNoInstancesLeft ? (
         <p role="alert" className="text-sm text-destructive">

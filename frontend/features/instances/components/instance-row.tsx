@@ -1,6 +1,8 @@
 "use client"
 
 import { useState } from "react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
 import { CircleAlertIcon, EllipsisIcon, LogOutIcon, PlayIcon, Share2Icon, SquareIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
@@ -13,17 +15,21 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { TableCell, TableRow } from "@/components/ui/table"
-import { useHasPermission, useMyProfile } from "@/features/profile/profile-hooks"
+import { useMyProfile } from "@/features/profile/profile-hooks"
 
-import { useStartInstance, useStopInstance, useUnshareInstance } from "../instance-hooks"
+import {
+  describeExpiry,
+  useInstancePermissions,
+  useStartInstance,
+  useStopInstance,
+  useUnshareInstance,
+} from "../instance-hooks"
 import type { Instance } from "../instance-types"
 import { ConnectInstanceDialog } from "./connect-instance-dialog"
 import { DeleteInstanceDialog } from "./delete-instance-dialog"
 import { describeCreationStep, InstanceProgress } from "./instance-progress"
 import { InstanceStatusBadge } from "./instance-status-badge"
 import { ShareInstanceDialog } from "./share-instance-dialog"
-
-const MILLISECONDS_IN_A_DAY = 24 * 60 * 60 * 1000
 
 /** Which columns hide on narrow screens. The table header uses the same classes. */
 export const COLUMN_VISIBILITY = {
@@ -33,21 +39,6 @@ export const COLUMN_VISIBILITY = {
   owner: "hidden sm:table-cell",
 }
 
-function hasExpired(expiresAt: string | null): boolean {
-  return expiresAt !== null && new Date(expiresAt).getTime() <= Date.now()
-}
-
-function describeExpiry(expiresAt: string | null): string {
-  if (expiresAt === null) {
-    return "Never"
-  }
-  const daysLeft = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / MILLISECONDS_IN_A_DAY)
-  if (daysLeft <= 0) {
-    return "Expired"
-  }
-  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(daysLeft, "day")
-}
-
 type InstanceRowProps = {
   instance: Instance
   /** When listing everyone's instances: who owns this one. Leave out to hide the Owner column. */
@@ -55,8 +46,9 @@ type InstanceRowProps = {
 }
 
 export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
+  const router = useRouter()
   const { data: myProfile } = useMyProfile()
-  const canManageAllInstances = useHasPermission("instances.manage_all")
+  const { canStart, canStop, canDelete, canShare, canOnlyLeave } = useInstancePermissions(instance)
   const [isDeleteOpen, setIsDeleteOpen] = useState(false)
   const [isShareOpen, setIsShareOpen] = useState(false)
   const startInstance = useStartInstance()
@@ -64,14 +56,7 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
   const unshareInstance = useUnshareInstance()
 
   const showsOwner = ownerName !== undefined
-  // The backend allows changing an instance to its owner, or to anyone with instances.manage_all.
-  const mayChange = instance.owner_user_id === myProfile?.id || canManageAllInstances
-  // The backend refuses to start an expired instance; it is deleted after the grace period.
-  // Only a stopped instance can be started: the backend refuses the rest (a failed one is deleted instead).
-  const canStart = mayChange && !hasExpired(instance.expires_at) && instance.status === "stopped"
-  const canStop = mayChange && instance.status === "running"
-  const canDelete = mayChange && instance.status !== "deleting" && instance.status !== "deleted"
-  const canShare = mayChange && instance.status !== "deleting" && instance.status !== "deleted"
+  const instancePageAddress = `/instances/${instance.id}`
   const showsFailure = instance.status === "failed" && instance.failure_message !== null
 
   function leaveSharedInstance() {
@@ -87,6 +72,16 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
     )
   }
 
+  /** A click anywhere on the row opens the instance's page, except on its buttons, links and menus.
+   * Dialogs opened from the row are drawn elsewhere on the page, but their clicks still reach the row: ignore them. */
+  function openInstancePage(event: React.MouseEvent<HTMLTableRowElement>) {
+    const clickedElement = event.target as HTMLElement
+    if (!event.currentTarget.contains(clickedElement) || clickedElement.closest("button, a, [role='menuitem']")) {
+      return
+    }
+    router.push(instancePageAddress)
+  }
+
   function runAction(action: typeof startInstance, doneMessage: string) {
     action.mutate(instance.id, {
       onSuccess: () => toast.success(doneMessage),
@@ -96,9 +91,17 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
 
   return (
     <>
-      <TableRow className={showsFailure ? "border-b-0" : undefined}>
+      <TableRow
+        className={`cursor-pointer ${showsFailure ? "border-b-0" : ""}`}
+        onClick={openInstancePage}
+      >
         <TableCell className="pl-4">
-          <span className="font-mono font-medium break-all">{instance.name}</span>
+          <Link
+            href={instancePageAddress}
+            className="font-mono font-medium break-all underline-offset-4 hover:underline"
+          >
+            {instance.name}
+          </Link>
           {/* The Size column is hidden on small screens, so the size shows under the name there. */}
           <span className="block text-xs text-muted-foreground tabular-nums md:hidden">
             {instance.cpu_cores} CPU · {instance.memory_in_gigabytes} GB
@@ -143,7 +146,7 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
-              {instance.is_shared_with_me && !mayChange ? (
+              {canOnlyLeave ? (
                 <DropdownMenuItem disabled={unshareInstance.isPending} onClick={leaveSharedInstance}>
                   <LogOutIcon /> Remove my access
                 </DropdownMenuItem>
@@ -176,7 +179,7 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
         </TableCell>
       </TableRow>
       {showsFailure ? (
-        <TableRow className="hover:bg-transparent">
+        <TableRow className="cursor-pointer hover:bg-transparent" onClick={openInstancePage}>
           <TableCell colSpan={showsOwner ? 8 : 7} className="pt-0">
             <div className="flex items-start gap-2 text-xs text-destructive">
               <CircleAlertIcon className="mt-px size-3.5 shrink-0" />

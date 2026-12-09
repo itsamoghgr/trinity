@@ -41,7 +41,12 @@ export function RunningInstances() {
             {runningInstances.map((instance) => (
               <li key={instance.id} className="flex items-center gap-3 py-2 first:pt-0 last:pb-0">
                 <div className="flex min-w-0 flex-1 flex-col">
-                  <span className="font-mono text-sm font-medium break-all">{instance.name}</span>
+                  <Link
+                    href={`/instances/${instance.id}`}
+                    className="font-mono text-sm font-medium break-all underline-offset-4 hover:underline"
+                  >
+                    {instance.name}
+                  </Link>
                   <span className="text-xs text-muted-foreground tabular-nums">
                     {instance.cpu_cores} CPU · {instance.memory_in_gigabytes} GB
                     {instance.node_name ? ` · on ${instance.node_name}` : ""}

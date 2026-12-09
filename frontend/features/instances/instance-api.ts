@@ -15,6 +15,10 @@ export function fetchEveryonesInstances(): Promise<Instance[]> {
   return callBackend<Instance[]>("/api/instances?everyone=true")
 }
 
+export function fetchInstance(instanceId: string): Promise<Instance> {
+  return callBackend<Instance>(`/api/instances/${instanceId}`)
+}
+
 export function createInstance(request: InstanceCreateRequest): Promise<Instance> {
   return callBackend<Instance>("/api/instances", { method: "POST", body: request })
 }
@@ -29,6 +33,20 @@ export function stopInstance(instanceId: string): Promise<Instance> {
 
 export function deleteInstance(instanceId: string): Promise<Instance> {
   return callBackend<Instance>(`/api/instances/${instanceId}`, { method: "DELETE" })
+}
+
+/** Which of the owner's SSH keys may log in; a running instance gets them within seconds. */
+export function changeInstanceSshKeys({
+  instanceId,
+  sshKeyIds,
+}: {
+  instanceId: string
+  sshKeyIds: string[]
+}): Promise<Instance> {
+  return callBackend<Instance>(`/api/instances/${instanceId}/ssh-keys`, {
+    method: "PUT",
+    body: { ssh_key_ids: sshKeyIds },
+  })
 }
 
 export function fetchInstanceShares(instanceId: string): Promise<InstanceShare[]> {

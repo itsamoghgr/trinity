@@ -26,6 +26,13 @@ export type InstanceImage = {
   minimum_disk_in_gigabytes: number
 }
 
+/** One of the owner's SSH keys that may log in (backend: InstanceSshKeyResponse). */
+export type InstanceSshKey = {
+  id: string
+  name: string
+  fingerprint: string
+}
+
 export type Instance = {
   id: string
   name: string
@@ -35,6 +42,8 @@ export type Instance = {
   is_shared_with_me: boolean
   /** How many people the owner shared it with. */
   shared_with_count: number
+  /** The owner's keys that may log in. People it is shared with use all of their own keys. */
+  ssh_keys: InstanceSshKey[]
   node_name: string | null
   image_name: string
   cpu_cores: number
@@ -76,6 +85,8 @@ export type InstanceSize = {
 export type InstanceCreateRequest = InstanceSize & {
   name: string
   image_id: string
+  /** Which of my SSH keys may log in. Left out: all of them. */
+  ssh_key_ids?: string[]
 }
 
 /** What this person's instances use together, next to the most they may use. Empty (null) means no limit. */

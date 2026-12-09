@@ -5,10 +5,14 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useHasPermission, useMyProfile, useMyQuota } from "@/features/profile/profile-hooks"
 import { useSession } from "@/features/session/session-hooks"
 
+import { ApiError } from "@/lib/api-client"
+
 import {
+  changeInstanceSshKeys,
   createInstance,
   deleteInstance,
   fetchEveryonesInstances,
+  fetchInstance,
   fetchInstanceImages,
   fetchInstanceShares,
   fetchMyInstances,
@@ -21,10 +25,14 @@ import { CHANGING_STATUSES, type Instance, type InstanceUsage } from "./instance
 
 const SECONDS_BETWEEN_REFRESHES_WHILE_CHANGING = 3
 
+const MILLISECONDS_IN_A_DAY = 24 * 60 * 60 * 1000
+
+/** Everything under "instances" is reloaded together: both lists and every single instance. */
 const instanceQueryKeys = {
   allLists: ["instances"] as const,
   myInstances: ["instances", "mine"] as const,
   everyonesInstances: ["instances", "everyone"] as const,
+  oneInstance: (instanceId: string) => ["instances", "one", instanceId] as const,
   images: ["instance-images"] as const,
   shares: (instanceId: string) => ["instance-shares", instanceId] as const,
 }
@@ -56,6 +64,68 @@ export function useEveryonesInstances(isWanted: boolean) {
     refetchInterval: (query) =>
       query.state.data?.some(isChanging) ? SECONDS_BETWEEN_REFRESHES_WHILE_CHANGING * 1000 : false,
   })
+}
+
+/** One instance, for its own page. Refreshes by itself while it is being created, started, stopped or deleted. */
+export function useInstance(instanceId: string) {
+  const session = useSession()
+  return useQuery({
+    queryKey: instanceQueryKeys.oneInstance(instanceId),
+    queryFn: () => fetchInstance(instanceId),
+    enabled: session.status === "signed-in",
+    // Not found (deleted, or not mine to see) will not change by asking again.
+    retry: (failureCount, error) => !(error instanceof ApiError && error.status === 404) && failureCount < 3,
+    refetchInterval: (query) =>
+      query.state.data && isChanging(query.state.data) ? SECONDS_BETWEEN_REFRESHES_WHILE_CHANGING * 1000 : false,
+  })
+}
+
+/** The instance does not exist any more (deleted), or I may not see it (for example after leaving a share). */
+export function isInstanceNotFound(error: Error | null): boolean {
+  return error instanceof ApiError && error.status === 404
+}
+
+/** Reloads every instance list and page, for example after an SSH key was deleted in Settings. */
+export function useReloadInstances() {
+  const queryClient = useQueryClient()
+  return () => queryClient.invalidateQueries({ queryKey: instanceQueryKeys.allLists })
+}
+
+function hasExpired(instance: Instance): boolean {
+  return instance.expires_at !== null && new Date(instance.expires_at).getTime() <= Date.now()
+}
+
+/** "Never", "Expired", or "in 12 days". */
+export function describeExpiry(expiresAt: string | null): string {
+  if (expiresAt === null) {
+    return "Never"
+  }
+  const daysLeft = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / MILLISECONDS_IN_A_DAY)
+  if (daysLeft <= 0) {
+    return "Expired"
+  }
+  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(daysLeft, "day")
+}
+
+/** What I may do with an instance, by the same rules as the backend. Used by the list and the instance page. */
+export function useInstancePermissions(instance: Instance) {
+  const { data: myProfile } = useMyProfile()
+  const canManageAllInstances = useHasPermission("instances.manage_all")
+  // The backend allows changing an instance to its owner, or to anyone with instances.manage_all.
+  const mayChange = instance.owner_user_id === myProfile?.id || canManageAllInstances
+  const isGoingAway = instance.status === "deleting" || instance.status === "deleted"
+  return {
+    mayChange,
+    // Only a stopped instance can be started, and not once it expired: it is deleted after the grace period.
+    // A failed one is deleted instead.
+    canStart: mayChange && !hasExpired(instance) && instance.status === "stopped",
+    canStop: mayChange && instance.status === "running",
+    canDelete: mayChange && !isGoingAway,
+    canShare: mayChange && !isGoingAway,
+    canChangeSshKeys: mayChange && !isGoingAway,
+    /** Shared with me, and not mine to change: I can only leave it. */
+    canOnlyLeave: instance.is_shared_with_me && !mayChange,
+  }
 }
 
 export function useInstanceImages() {
@@ -121,6 +191,7 @@ function useShowUpdatedInstance() {
     queryClient.setQueryData<Instance[]>(instanceQueryKeys.everyonesInstances, (currentInstances) =>
       currentInstances ? replaceIn(currentInstances) : currentInstances
     )
+    queryClient.setQueryData<Instance>(instanceQueryKeys.oneInstance(updatedInstance.id), updatedInstance)
     return queryClient.invalidateQueries({ queryKey: instanceQueryKeys.allLists })
   }
 }
@@ -141,7 +212,11 @@ export function useDeleteInstance() {
   return useMutation({ mutationFn: deleteInstance, onSuccess: useShowUpdatedInstance() })
 }
 
-/** Who an instance is shared with. Only loads while the share dialog is open. */
+export function useChangeInstanceSshKeys() {
+  return useMutation({ mutationFn: changeInstanceSshKeys, onSuccess: useShowUpdatedInstance() })
+}
+
+/** Who an instance is shared with. Only loads while it is wanted (the share dialog is open, or its page). */
 export function useInstanceShares(instanceId: string, isWanted: boolean) {
   return useQuery({
     queryKey: instanceQueryKeys.shares(instanceId),

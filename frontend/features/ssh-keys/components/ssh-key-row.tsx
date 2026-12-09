@@ -52,7 +52,7 @@ export function SshKeyRow({ sshKey }: { sshKey: SshKey }) {
         open={isConfirmOpen}
         onOpenChange={setIsConfirmOpen}
         title={`Delete "${sshKey.name}"?`}
-        description="New instances will no longer get this key. Instances that already have it keep it until they are deleted."
+        description="It is taken out of every instance that has it; running ones lose it within a few seconds. You can no longer log in with it."
         confirmLabel="Delete key"
         onConfirm={confirmDelete}
         isDestructive
