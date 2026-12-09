@@ -75,14 +75,15 @@
     --chart-4: #9e241f;
     --chart-5: #6f1915;
     --radius: 0.625rem;
-    --sidebar: rgb(255 255 255 / 56%);
-    --sidebar-foreground: #1d1d1f;
-    --sidebar-primary: #c8312a;
+    /* The side bar stays dark in light mode too: smoky dark glass that frames the page. */
+    --sidebar: rgb(30 27 27 / 84%);
+    --sidebar-foreground: #f5f5f7;
+    --sidebar-primary: #ef5a4f;
     --sidebar-primary-foreground: #ffffff;
-    --sidebar-accent: rgb(255 255 255 / 88%);
-    --sidebar-accent-foreground: #1d1d1f;
-    --sidebar-border: rgb(29 29 31 / 8%);
-    --sidebar-ring: rgb(200 49 42 / 55%);
+    --sidebar-accent: rgb(255 255 255 / 12%);
+    --sidebar-accent-foreground: #ffffff;
+    --sidebar-border: rgb(255 255 255 / 10%);
+    --sidebar-ring: rgb(239 90 79 / 60%);
     /* Glass: the bright top edge, the edge around it, the shadow under it, and the red light behind. */
     --glass-highlight: rgb(255 255 255 / 90%);
     --glass-edge: rgb(255 255 255 / 75%);
@@ -178,6 +179,13 @@
   @keyframes pop {
     from { opacity: 0; transform: scale(0.4); }
   }
+}
+
+/* The dark side bar's glass gets a faint edge instead of the bright white one. */
+[data-slot="sidebar-inner"] {
+  --glass-highlight: rgb(255 255 255 / 8%);
+  --glass-edge: rgb(255 255 255 / 8%);
+  --glass-shadow: rgb(0 0 0 / 35%);
 }
 
 /* A moving band of light over a progress bar, while it is working. */

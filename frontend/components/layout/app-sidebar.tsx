@@ -92,7 +92,7 @@ export function AppSidebar() {
           <SidebarMenuItem>
             <SidebarMenuButton size="lg" asChild>
               <Link href="/" aria-label="Trinity home">
-                <TrinityWordmark className="flex-1 text-center text-[15px] group-data-[collapsible=icon]:hidden" />
+                <TrinityWordmark className="flex-1 text-center text-[15px] text-sidebar-primary group-data-[collapsible=icon]:hidden" />
                 {/* When the side bar is folded to icons, the three dots stand for the name. */}
                 <span className="hidden w-full justify-center group-data-[collapsible=icon]:flex">
                   <TrinityDots />
