@@ -28,7 +28,9 @@ QUICK_IP_ADDRESS_LOOKUP_IN_SECONDS = 2
 # 1. Puts the keys in the user's authorized_keys.
 # 2. Keeps sudo working without a password, then locks the image's built-in password
 #    so only the owner's SSH key can log in.
-# 3. Turns off password logins for SSH.
+# 3. Turns off password logins for SSH. Ubuntu 24.04 starts sshd only when someone connects
+#    (socket activation), so a plain reload fails while nobody is connected; try-reload-or-restart
+#    reloads a running sshd and does nothing otherwise, and the next connection reads the new settings.
 SETUP_INSIDE_VIRTUAL_MACHINE = r"""
 set -eu
 user_name="$1"
@@ -42,7 +44,7 @@ chmod 440 /etc/sudoers.d/90-trinity
 passwd -l "$user_name"
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/00-trinity.conf
-systemctl reload ssh || systemctl reload sshd
+systemctl try-reload-or-restart ssh.service 2>/dev/null || systemctl try-reload-or-restart sshd.service 2>/dev/null || true
 """
 
 
