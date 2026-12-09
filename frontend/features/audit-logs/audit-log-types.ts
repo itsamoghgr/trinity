@@ -1,0 +1,49 @@
+/** Shapes from the backend's audit_logs module (backend/app/modules/audit_logs/schemas.py). */
+
+export type AuditTargetType = "user" | "role" | "node" | "access_request" | "instance"
+
+export type AuditAction =
+  | "user.invited"
+  | "user.role_changed"
+  | "user.disabled"
+  | "user.enabled"
+  | "user.link_created"
+  | "user.quota_changed"
+  | "user.permissions_changed"
+  | "role.created"
+  | "role.updated"
+  | "role.permissions_changed"
+  | "role.deleted"
+  | "node.registered"
+  | "node.updated"
+  | "access_request.approved"
+  | "access_request.rejected"
+  | "instance.created"
+  | "instance.start_requested"
+  | "instance.stop_requested"
+  | "instance.delete_requested"
+
+export type AuditLogEntry = {
+  id: string
+  /** Empty when Trinity itself acted. */
+  actor_user_id: string | null
+  actor_email: string | null
+  action: AuditAction
+  target_type: AuditTargetType
+  target_id: string | null
+  target_name: string
+  /** What changed, for example { role: { from: "employee", to: "admin" } }. */
+  details: Record<string, unknown>
+  created_at: string
+}
+
+/** Newest first. next_before asks for the next, older page; it is empty on the last page. */
+export type AuditLogPage = {
+  entries: AuditLogEntry[]
+  next_before: string | null
+}
+
+export type AuditLogFilters = {
+  targetType?: AuditTargetType
+  actorUserId?: string
+}

@@ -50,14 +50,14 @@ async def get_role(role_id: uuid.UUID, role_viewer: RoleViewer, role_service: Ro
 
 @router.post("/roles", response_model=RoleResponse, status_code=status.HTTP_201_CREATED)
 async def create_role(request: RoleCreateRequest, role_manager: RoleManager, role_service: RoleServiceDependency):
-    return await role_service.create_role(request, role_manager.permission_keys)
+    return await role_service.create_role(request, role_manager.permission_keys, role_manager)
 
 
 @router.patch("/roles/{role_id}", response_model=RoleResponse)
 async def update_role(
     role_id: uuid.UUID, request: RoleUpdateRequest, role_manager: RoleManager, role_service: RoleServiceDependency
 ):
-    return await role_service.update_role(role_id, request)
+    return await role_service.update_role(role_id, request, role_manager)
 
 
 @router.put("/roles/{role_id}/permissions", response_model=RoleResponse)
@@ -68,10 +68,10 @@ async def replace_role_permissions(
     role_service: RoleServiceDependency,
 ):
     return await role_service.replace_role_permissions(
-        role_id, request.permission_keys, role_manager.permission_keys
+        role_id, request.permission_keys, role_manager.permission_keys, role_manager
     )
 
 
 @router.delete("/roles/{role_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_role(role_id: uuid.UUID, role_manager: RoleManager, role_service: RoleServiceDependency) -> None:
-    await role_service.delete_role(role_id)
+    await role_service.delete_role(role_id, role_manager)

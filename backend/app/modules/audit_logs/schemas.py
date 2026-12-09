@@ -1,0 +1,78 @@
+"""Request and response shapes for the audit log, and the actions other modules record."""
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Any, Protocol
+
+from pydantic import BaseModel, ConfigDict
+
+
+class AuditActor(Protocol):
+    """Whoever did something: anything with an id and an email, such as the logged-in user.
+
+    A Protocol, so modules can pass their own user object without this module depending on the users module.
+    """
+
+    @property
+    def id(self) -> uuid.UUID: ...
+
+    @property
+    def email(self) -> str: ...
+
+
+class AuditTargetType(StrEnum):
+    USER = "user"
+    ROLE = "role"
+    NODE = "node"
+    ACCESS_REQUEST = "access_request"
+    INSTANCE = "instance"
+
+
+class AuditAction(StrEnum):
+    """Every action that is recorded. The part before the dot is the target type."""
+
+    USER_INVITED = "user.invited"
+    USER_ROLE_CHANGED = "user.role_changed"
+    USER_DISABLED = "user.disabled"
+    USER_ENABLED = "user.enabled"
+    USER_LINK_CREATED = "user.link_created"
+    USER_QUOTA_CHANGED = "user.quota_changed"
+    USER_PERMISSIONS_CHANGED = "user.permissions_changed"
+
+    ROLE_CREATED = "role.created"
+    ROLE_UPDATED = "role.updated"
+    ROLE_PERMISSIONS_CHANGED = "role.permissions_changed"
+    ROLE_DELETED = "role.deleted"
+
+    NODE_REGISTERED = "node.registered"
+    NODE_UPDATED = "node.updated"
+
+    ACCESS_REQUEST_APPROVED = "access_request.approved"
+    ACCESS_REQUEST_REJECTED = "access_request.rejected"
+
+    INSTANCE_CREATED = "instance.created"
+    INSTANCE_START_REQUESTED = "instance.start_requested"
+    INSTANCE_STOP_REQUESTED = "instance.stop_requested"
+    INSTANCE_DELETE_REQUESTED = "instance.delete_requested"
+
+
+class AuditLogEntryResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    actor_user_id: uuid.UUID | None
+    actor_email: str | None
+    action: AuditAction
+    target_type: AuditTargetType
+    target_id: uuid.UUID | None
+    target_name: str
+    details: dict[str, Any]
+    created_at: datetime
+
+
+class AuditLogPage(BaseModel):
+    """Newest first. Pass next_before as `before` to get the next, older page; it is empty on the last page."""
+
+    entries: list[AuditLogEntryResponse]
+    next_before: uuid.UUID | None

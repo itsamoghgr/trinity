@@ -7,6 +7,8 @@ from fastapi import Depends
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.database import DatabaseSession
+from app.modules.audit_logs.dependencies import get_audit_log_service
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.nodes.repository import NodeRepository
 from app.modules.nodes.service import NodeService
 
@@ -19,8 +21,9 @@ def get_node_repository(database_session: DatabaseSession) -> NodeRepository:
 
 def get_node_service(
     node_repository: Annotated[NodeRepository, Depends(get_node_repository)],
+    audit_log_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
 ) -> NodeService:
-    return NodeService(node_repository)
+    return NodeService(node_repository, audit_log_service)
 
 
 def get_agent_token(

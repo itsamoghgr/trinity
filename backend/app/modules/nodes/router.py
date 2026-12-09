@@ -34,7 +34,7 @@ async def list_nodes(node_viewer: NodeViewer, node_service: NodeServiceDependenc
 async def register_node(
     request: NodeRegistrationRequest, node_manager: NodeManager, node_service: NodeServiceDependency
 ):
-    return await node_service.register_node(request)
+    return await node_service.register_node(request, node_manager)
 
 
 @router.get("/{node_id}", response_model=NodeResponse)
@@ -46,7 +46,7 @@ async def get_node(node_id: uuid.UUID, node_viewer: NodeViewer, node_service: No
 async def update_node(
     node_id: uuid.UUID, request: NodeUpdateRequest, node_manager: NodeManager, node_service: NodeServiceDependency
 ):
-    return await node_service.update_node(node_id, request)
+    return await node_service.update_node(node_id, request, node_manager)
 
 
 @router.post("/{node_id}/heartbeat", response_model=NodeResponse)

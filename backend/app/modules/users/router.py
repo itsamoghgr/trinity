@@ -96,14 +96,14 @@ async def disable_user(user_id: uuid.UUID, user_manager: UserManager, user_servi
 
 @router.post("/{user_id}/enable", response_model=UserResponse)
 async def enable_user(user_id: uuid.UUID, user_manager: UserManager, user_service: UserServiceDependency):
-    return await user_service.enable_user(user_id)
+    return await user_service.enable_user(user_id, user_manager)
 
 
 @router.post("/{user_id}/invite-link", response_model=InviteLinkResponse)
 async def generate_new_invite_link(
     user_id: uuid.UUID, user_manager: UserManager, user_service: UserServiceDependency
 ):
-    return await user_service.generate_new_invite_link(user_id)
+    return await user_service.generate_new_invite_link(user_id, user_manager)
 
 
 @router.get("/{user_id}/quota", response_model=UserQuotaResponse)

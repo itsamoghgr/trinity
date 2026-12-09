@@ -16,6 +16,8 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.database import DatabaseSession
 from app.core.errors import AuthenticationError, PermissionDeniedError
+from app.modules.audit_logs.dependencies import get_audit_log_service
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.auth.dependencies import get_auth_service
 from app.modules.auth.service import AuthService
 from app.modules.roles.dependencies import get_role_service
@@ -36,8 +38,9 @@ def get_user_service(
     user_repository: Annotated[UserRepository, Depends(get_user_repository)],
     role_service: Annotated[RoleService, Depends(get_role_service)],
     auth_service: Annotated[AuthService, Depends(get_auth_service)],
+    audit_log_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
 ) -> UserService:
-    return UserService(user_repository, role_service, auth_service)
+    return UserService(user_repository, role_service, auth_service, audit_log_service)
 
 
 async def get_current_user(

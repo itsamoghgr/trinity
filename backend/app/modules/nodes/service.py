@@ -2,7 +2,7 @@
 and asking a Mac's node-agent to create, start, stop or delete a VM.
 
 Other modules call this service. They never use this module's repository or models directly.
-This module depends on no other module's service.
+Changes are recorded with AuditLogService, which depends on no other module.
 """
 
 import secrets
@@ -10,6 +10,8 @@ import uuid
 from datetime import UTC, datetime, timedelta
 
 from app.core.errors import AuthenticationError, ConflictError, InvalidRequestError, NotFoundError
+from app.modules.audit_logs.schemas import AuditAction, AuditActor
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.nodes.models import Node
 from app.modules.nodes.repository import NodeRepository
 from app.modules.nodes.schemas import (
@@ -30,12 +32,13 @@ HEARTBEAT_TIMEOUT = timedelta(seconds=90)
 
 
 class NodeService:
-    def __init__(self, node_repository: NodeRepository) -> None:
+    def __init__(self, node_repository: NodeRepository, audit_log_service: AuditLogService) -> None:
         self.node_repository = node_repository
+        self.audit_log_service = audit_log_service
 
     # ── Managing nodes ───────────────────────────────────────────────────────
 
-    async def register_node(self, request: NodeRegistrationRequest) -> NodeRegistrationResponse:
+    async def register_node(self, request: NodeRegistrationRequest, actor: AuditActor) -> NodeRegistrationResponse:
         agent_token = secrets.token_urlsafe(32)
         node = await self.node_repository.add_node(
             Node(
@@ -49,6 +52,11 @@ class NodeService:
                 reserved_disk_in_gigabytes=request.reserved_disk_in_gigabytes,
             )
         )
+        # The agent token is a secret, so it is never written to the log.
+        await self.audit_log_service.record(
+            actor, AuditAction.NODE_REGISTERED, node.id, node.name,
+            {"agent_url": node.agent_url, "public_address": node.public_address},
+        )
         return NodeRegistrationResponse(node=self._to_response(node), agent_token=agent_token)
 
     async def list_nodes(self) -> list[NodeResponse]:
@@ -57,9 +65,10 @@ class NodeService:
     async def get_node(self, node_id: uuid.UUID) -> NodeResponse:
         return self._to_response(await self._get_node_or_raise(node_id))
 
-    async def update_node(self, node_id: uuid.UUID, request: NodeUpdateRequest) -> NodeResponse:
+    async def update_node(self, node_id: uuid.UUID, request: NodeUpdateRequest, actor: AuditActor) -> NodeResponse:
         node = await self._get_node_or_raise(node_id)
         changes = request.model_dump(exclude_unset=True, exclude_none=True)
+        values_before = {field_name: getattr(node, field_name) for field_name in changes}
 
         new_status = changes.pop("status", None)
         if new_status == NodeStatus.OFFLINE:
@@ -71,7 +80,14 @@ class NodeService:
         for field_name, value in changes.items():
             setattr(node, field_name, value)
 
-        return self._to_response(await self.node_repository.save_node(node))
+        saved_node = await self.node_repository.save_node(node)
+        values_after = {field_name: getattr(saved_node, field_name) for field_name in values_before}
+        described_changes = self.audit_log_service.describe_changes(values_before, values_after)
+        if described_changes:
+            await self.audit_log_service.record(
+                actor, AuditAction.NODE_UPDATED, saved_node.id, saved_node.name, described_changes
+            )
+        return self._to_response(saved_node)
 
     async def record_heartbeat(
         self, node_id: uuid.UUID, agent_token: str | None, report: HeartbeatRequest

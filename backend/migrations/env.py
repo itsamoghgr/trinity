@@ -11,6 +11,7 @@ from sqlalchemy.engine import Connection
 from sqlalchemy.ext.asyncio import create_async_engine
 
 import app.modules.access_requests.models  # noqa: F401
+import app.modules.audit_logs.models  # noqa: F401
 import app.modules.instances.models  # noqa: F401
 import app.modules.nodes.models  # noqa: F401
 import app.modules.roles.models  # noqa: F401

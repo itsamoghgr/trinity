@@ -1,0 +1,105 @@
+import { TableCell, TableRow } from "@/components/ui/table"
+
+import type { AuditAction, AuditLogEntry } from "../audit-log-types"
+
+/** Which columns hide on narrow screens. The table header uses the same classes. */
+export const COLUMN_VISIBILITY = {
+  details: "hidden lg:table-cell",
+}
+
+const ACTION_LABELS: Record<AuditAction, string> = {
+  "user.invited": "invited",
+  "user.role_changed": "changed the role of",
+  "user.disabled": "disabled",
+  "user.enabled": "enabled",
+  "user.link_created": "created a link for",
+  "user.quota_changed": "changed the limits of",
+  "user.permissions_changed": "changed the permissions of",
+  "role.created": "created role",
+  "role.updated": "changed role",
+  "role.permissions_changed": "changed the permissions of role",
+  "role.deleted": "deleted role",
+  "node.registered": "added Mac",
+  "node.updated": "changed Mac",
+  "access_request.approved": "approved the access request of",
+  "access_request.rejected": "rejected the access request of",
+  "instance.created": "created instance",
+  "instance.start_requested": "started instance",
+  "instance.stop_requested": "stopped instance",
+  "instance.delete_requested": "deleted instance",
+}
+
+function describeValue(value: unknown): string {
+  if (value === null || value === undefined) {
+    return "—"
+  }
+  if (Array.isArray(value)) {
+    return value.length === 0 ? "none" : value.join(", ")
+  }
+  return String(value)
+}
+
+/** One readable line per detail, for example "role: employee → admin". */
+function describeDetails(details: Record<string, unknown>): string[] {
+  return Object.entries(details).map(([field, value]) => {
+    const label = field.replaceAll("_", " ")
+    if (value && typeof value === "object" && !Array.isArray(value) && ("from" in value || "to" in value)) {
+      const change = value as { from?: unknown; to?: unknown }
+      return `${label}: ${describeValue(change.from)} → ${describeValue(change.to)}`
+    }
+    return `${label}: ${describeValue(value)}`
+  })
+}
+
+function formatTime(isoDate: string): string {
+  return new Date(isoDate).toLocaleString(undefined, {
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+  })
+}
+
+type AuditLogRowProps = {
+  entry: AuditLogEntry
+  /** The actor's current name, when known. */
+  actorName?: string
+}
+
+export function AuditLogRow({ entry, actorName }: AuditLogRowProps) {
+  const actor = entry.actor_user_id === null ? "Trinity" : (actorName ?? entry.actor_email ?? "A removed user")
+  const detailLines = describeDetails(entry.details)
+
+  return (
+    <TableRow className="align-top">
+      <TableCell className="pl-4 whitespace-nowrap text-muted-foreground tabular-nums">
+        <time dateTime={entry.created_at} title={new Date(entry.created_at).toLocaleString()}>
+          {formatTime(entry.created_at)}
+        </time>
+      </TableCell>
+      <TableCell className="whitespace-normal">
+        <span className="font-medium">{actor}</span> {ACTION_LABELS[entry.action] ?? entry.action}{" "}
+        <span className="font-medium">{entry.target_name}</span>
+        {/* On narrow screens the details column is hidden, so show the details under the sentence. */}
+        {detailLines.length > 0 ? (
+          <ul className="mt-1 text-xs text-muted-foreground lg:hidden">
+            {detailLines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        ) : null}
+      </TableCell>
+      <TableCell className={`${COLUMN_VISIBILITY.details} pr-4 whitespace-normal text-xs text-muted-foreground`}>
+        {detailLines.length > 0 ? (
+          <ul className="flex flex-col gap-0.5">
+            {detailLines.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        ) : (
+          "—"
+        )}
+      </TableCell>
+    </TableRow>
+  )
+}

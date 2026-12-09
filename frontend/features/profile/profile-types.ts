@@ -15,6 +15,7 @@ export type PermissionKey =
   | "quotas.manage"
   | "nodes.view"
   | "nodes.manage"
+  | "audit_logs.view"
 
 export type MyProfile = {
   id: string

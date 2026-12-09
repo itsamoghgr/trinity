@@ -6,6 +6,8 @@ from fastapi import Depends
 
 from app.core.configuration import Settings, get_settings
 from app.core.database import DatabaseSession
+from app.modules.audit_logs.dependencies import get_audit_log_service
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.instances.repository import InstanceRepository
 from app.modules.instances.service import InstanceService
 from app.modules.nodes.dependencies import get_node_service
@@ -28,6 +30,9 @@ def get_instance_service(
     ssh_key_service: Annotated[SshKeyService, Depends(get_ssh_key_service)],
     user_service: Annotated[UserService, Depends(get_user_service)],
     role_service: Annotated[RoleService, Depends(get_role_service)],
+    audit_log_service: Annotated[AuditLogService, Depends(get_audit_log_service)],
     settings: Annotated[Settings, Depends(get_settings)],
 ) -> InstanceService:
-    return InstanceService(instance_repository, node_service, ssh_key_service, user_service, role_service, settings)
+    return InstanceService(
+        instance_repository, node_service, ssh_key_service, user_service, role_service, audit_log_service, settings
+    )

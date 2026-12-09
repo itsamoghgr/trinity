@@ -13,6 +13,8 @@ import sys
 from app.core.configuration import get_settings
 from app.core.database import engine, session_factory
 from app.core.errors import TrinityError
+from app.modules.audit_logs.repository import AuditLogRepository
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.auth.repository import AuthRepository
 from app.modules.auth.service import AuthService
 from app.modules.roles.repository import RoleRepository
@@ -24,9 +26,10 @@ from app.modules.users.service import UserService
 async def create_first_admin(email: str, full_name: str) -> None:
     settings = get_settings()
     async with session_factory() as database_session:
-        role_service = RoleService(RoleRepository(database_session))
+        audit_log_service = AuditLogService(AuditLogRepository(database_session))
+        role_service = RoleService(RoleRepository(database_session), audit_log_service)
         auth_service = AuthService(AuthRepository(settings), settings)
-        user_service = UserService(UserRepository(database_session), role_service, auth_service)
+        user_service = UserService(UserRepository(database_session), role_service, auth_service, audit_log_service)
 
         invite = await user_service.create_first_admin(email, full_name)
         await database_session.commit()

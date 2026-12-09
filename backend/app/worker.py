@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.configuration import get_settings
 from app.core.database import background_session_factory
+from app.modules.audit_logs.dependencies import get_audit_log_repository, get_audit_log_service
 from app.modules.auth.dependencies import get_auth_repository, get_auth_service
 from app.modules.instances.dependencies import get_instance_repository, get_instance_service
 from app.modules.instances.service import (
@@ -40,15 +41,19 @@ celery_app.conf.update(
 
 def build_instance_service(database_session: AsyncSession) -> InstanceService:
     """The same wiring FastAPI does for a request, done by hand for a background job."""
-    role_service = get_role_service(get_role_repository(database_session))
+    audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
+    role_service = get_role_service(get_role_repository(database_session), audit_log_service)
     auth_service = get_auth_service(get_auth_repository(settings), settings)
-    user_service = get_user_service(get_user_repository(database_session), role_service, auth_service)
+    user_service = get_user_service(
+        get_user_repository(database_session), role_service, auth_service, audit_log_service
+    )
     return get_instance_service(
         get_instance_repository(database_session),
-        get_node_service(get_node_repository(database_session)),
+        get_node_service(get_node_repository(database_session), audit_log_service),
         get_ssh_key_service(get_ssh_key_repository(database_session)),
         user_service,
         role_service,
+        audit_log_service,
         settings,
     )
 

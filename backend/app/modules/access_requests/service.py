@@ -1,13 +1,15 @@
 """Business rules for access requests: anyone may ask for an account, reviewers approve or reject.
 
 Other modules call this service. They never use this module's repository or models directly.
-Uses UserService to create the account on approval; UserService does not use this service, so there is no loop.
+Uses UserService to create the account on approval, and AuditLogService; neither uses this service, so there is no loop.
 """
 
 import uuid
 from datetime import UTC, datetime
 
 from app.core.errors import ConflictError, NotFoundError
+from app.modules.audit_logs.schemas import AuditAction
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.access_requests.models import AccessRequest
 from app.modules.access_requests.repository import AccessRequestRepository
 from app.modules.access_requests.schemas import (
@@ -21,9 +23,15 @@ from app.modules.users.service import UserService
 
 
 class AccessRequestService:
-    def __init__(self, access_request_repository: AccessRequestRepository, user_service: UserService) -> None:
+    def __init__(
+        self,
+        access_request_repository: AccessRequestRepository,
+        user_service: UserService,
+        audit_log_service: AuditLogService,
+    ) -> None:
         self.access_request_repository = access_request_repository
         self.user_service = user_service
+        self.audit_log_service = audit_log_service
 
     async def submit_request(self, request: AccessRequestCreateRequest) -> None:
         """Always looks the same to the person asking, so the form cannot reveal who has an account.
@@ -57,6 +65,10 @@ class AccessRequestService:
         self._mark_reviewed(access_request, AccessRequestStatus.APPROVED, reviewer)
         access_request.created_user_id = invite.user.id
         await self.access_request_repository.save_request(access_request)
+        await self.audit_log_service.record(
+            reviewer, AuditAction.ACCESS_REQUEST_APPROVED, access_request.id, access_request.email,
+            {"role": invite.user.role_name},
+        )
         return AccessRequestApprovalResponse(
             access_request=AccessRequestResponse.model_validate(access_request),
             user=invite.user,
@@ -67,6 +79,9 @@ class AccessRequestService:
         access_request = await self._get_pending_request_or_raise(access_request_id)
         self._mark_reviewed(access_request, AccessRequestStatus.REJECTED, reviewer)
         await self.access_request_repository.save_request(access_request)
+        await self.audit_log_service.record(
+            reviewer, AuditAction.ACCESS_REQUEST_REJECTED, access_request.id, access_request.email
+        )
         return AccessRequestResponse.model_validate(access_request)
 
     @staticmethod

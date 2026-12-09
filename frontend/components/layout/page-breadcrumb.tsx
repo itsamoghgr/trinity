@@ -25,6 +25,7 @@ const PAGE_TITLES: Record<string, string> = {
   nodes: "Macs",
   roles: "Roles",
   "access-requests": "Access requests",
+  "audit-log": "Audit log",
 }
 
 type Crumb = { title: string; href: string }

@@ -2,7 +2,7 @@
 the status steps, and the background work that asks a Mac to create, start, stop or delete a VM.
 
 Other modules call this service. They never use this module's repository or models directly.
-Uses UserService, RoleService, SshKeyService and NodeService; none of them uses this service.
+Uses UserService, RoleService, SshKeyService, NodeService and AuditLogService; none of them uses this service.
 """
 
 import asyncio
@@ -12,6 +12,8 @@ from datetime import UTC, datetime, timedelta
 
 from app.core.configuration import Settings
 from app.core.errors import ConflictError, InvalidRequestError, NotFoundError, PermissionDeniedError
+from app.modules.audit_logs.schemas import AuditAction
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.instances.models import Instance, InstanceImage
 from app.modules.instances.repository import InstanceRepository
 from app.modules.instances.schemas import (
@@ -56,8 +58,10 @@ class InstanceService:
         ssh_key_service: SshKeyService,
         user_service: UserService,
         role_service: RoleService,
+        audit_log_service: AuditLogService,
         settings: Settings,
     ) -> None:
+        self.audit_log_service = audit_log_service
         self.instance_repository = instance_repository
         self.node_service = node_service
         self.ssh_key_service = ssh_key_service
@@ -133,18 +137,33 @@ class InstanceService:
             )
         )
         self.instance_repository.queue_job_after_commit(CREATE_INSTANCE_JOB, instance.id)
+        await self.audit_log_service.record(
+            acting_user,
+            AuditAction.INSTANCE_CREATED,
+            instance.id,
+            instance.name,
+            {
+                "node": node.name,
+                "image": image.name,
+                "cpu_cores": instance.cpu_cores,
+                "memory_in_gigabytes": instance.memory_in_gigabytes,
+                "disk_in_gigabytes": instance.disk_in_gigabytes,
+            },
+        )
         return self._to_response(instance, image, node)
 
     async def start_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
         return await self._begin_action(
             instance_id, acting_user, allowed_from={InstanceStatus.STOPPED},
             new_status=InstanceStatus.STARTING, job_name=START_INSTANCE_JOB, action="start",
+            audit_action=AuditAction.INSTANCE_START_REQUESTED,
         )
 
     async def stop_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
         return await self._begin_action(
             instance_id, acting_user, allowed_from={InstanceStatus.RUNNING},
             new_status=InstanceStatus.STOPPING, job_name=STOP_INSTANCE_JOB, action="stop",
+            audit_action=AuditAction.INSTANCE_STOP_REQUESTED,
         )
 
     async def delete_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
@@ -152,6 +171,7 @@ class InstanceService:
             instance_id, acting_user,
             allowed_from={InstanceStatus.RUNNING, InstanceStatus.STOPPED, InstanceStatus.FAILED},
             new_status=InstanceStatus.DELETING, job_name=DELETE_INSTANCE_JOB, action="delete",
+            audit_action=AuditAction.INSTANCE_DELETE_REQUESTED,
         )
 
     # ── Background jobs (called from app/worker.py) ──────────────────────────
@@ -265,6 +285,7 @@ class InstanceService:
         new_status: InstanceStatus,
         job_name: str,
         action: str,
+        audit_action: AuditAction,
     ) -> InstanceResponse:
         instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=True, lock=True)
         if instance.status not in allowed_from:
@@ -272,6 +293,9 @@ class InstanceService:
         instance.status = new_status.value
         await self.instance_repository.save_instance(instance)
         self.instance_repository.queue_job_after_commit(job_name, instance.id)
+        # When an admin acts on someone else's instance, the log says whose it was.
+        details = {} if instance.owner_user_id == acting_user.id else {"owner_user_id": str(instance.owner_user_id)}
+        await self.audit_log_service.record(acting_user, audit_action, instance.id, instance.name, details)
         return await self._to_response_with_lookups(instance)
 
     async def _ensure_within_quota(self, user_id: uuid.UUID, request: InstanceCreateRequest) -> None:

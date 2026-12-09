@@ -6,6 +6,7 @@ import {
   HouseIcon,
   InboxIcon,
   MonitorIcon,
+  ScrollTextIcon,
   ServerIcon,
   SettingsIcon,
   ShieldCheckIcon,
@@ -47,6 +48,7 @@ const ADMIN_NAVIGATION_ITEMS: AdminNavigationItem[] = [
   { title: "Users", href: "/admin/users", icon: UsersIcon, permissionKey: "users.view" },
   { title: "Roles", href: "/admin/roles", icon: ShieldCheckIcon, permissionKey: "roles.manage" },
   { title: "Macs", href: "/admin/nodes", icon: MonitorIcon, permissionKey: "nodes.view" },
+  { title: "Audit log", href: "/admin/audit-log", icon: ScrollTextIcon, permissionKey: "audit_logs.view" },
 ]
 
 function isCurrentPage(pathname: string, href: string): boolean {

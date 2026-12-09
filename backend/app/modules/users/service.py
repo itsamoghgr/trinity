@@ -1,13 +1,15 @@
 """Business rules for users: who is calling, what they may do, inviting, roles, disabling, quotas.
 
 Other modules call this service. They never use this module's repository or models directly.
-Uses RoleService and AuthService; neither of them uses this service, so there is no loop.
+Uses RoleService, AuthService and AuditLogService; none of them uses this service, so there is no loop.
 """
 
 import uuid
 from datetime import UTC, datetime
 
 from app.core.errors import ConflictError, NotFoundError, PermissionDeniedError
+from app.modules.audit_logs.schemas import AuditAction
+from app.modules.audit_logs.service import AuditLogService
 from app.modules.auth.schemas import AccessTokenClaims, GeneratedLink
 from app.modules.auth.service import AuthService
 from app.modules.roles.schemas import ADMIN_ROLE_NAME, PermissionKey, RoleResponse
@@ -37,11 +39,16 @@ from app.modules.users.schemas import (
 
 class UserService:
     def __init__(
-        self, user_repository: UserRepository, role_service: RoleService, auth_service: AuthService
+        self,
+        user_repository: UserRepository,
+        role_service: RoleService,
+        auth_service: AuthService,
+        audit_log_service: AuditLogService,
     ) -> None:
         self.user_repository = user_repository
         self.role_service = role_service
         self.auth_service = auth_service
+        self.audit_log_service = audit_log_service
 
     # ── Who is calling ───────────────────────────────────────────────────────
 
@@ -131,6 +138,9 @@ class UserService:
             # Keep Supabase Auth and our database in step: no account there without a user here.
             await self.auth_service.delete_user(generated_link.user_id)
             raise
+        await self.audit_log_service.record(
+            invited_by, AuditAction.USER_INVITED, user.id, email, {"full_name": full_name, "role": role.name}
+        )
         return InviteLinkResponse(
             user=self._to_response_with_role_name(user, role.name), invite_link=generated_link.link
         )
@@ -141,7 +151,9 @@ class UserService:
             raise ConflictError("An admin already exists. New admins are invited from the portal.")
         return await self.create_invited_user(email, full_name, admin_role.id, invited_by=None)
 
-    async def generate_new_invite_link(self, user_id: uuid.UUID) -> InviteLinkResponse:
+    async def generate_new_invite_link(
+        self, user_id: uuid.UUID, acting_user: AuthenticatedUser
+    ) -> InviteLinkResponse:
         """For a lost or expired invite, or a forgotten password: a fresh one-time link."""
         user = await self._get_user_or_raise(user_id)
         if user.status == UserStatus.DISABLED:
@@ -152,6 +164,13 @@ class UserService:
             generated_link = await self.auth_service.generate_invite_link(user.email)
         else:
             generated_link = await self.auth_service.generate_password_setup_link(user.email)
+        await self.audit_log_service.record(
+            acting_user,
+            AuditAction.USER_LINK_CREATED,
+            user.id,
+            user.email,
+            {"kind": "invite" if user.status == UserStatus.INVITED else "password_reset"},
+        )
         return InviteLinkResponse(user=await self._to_response(user), invite_link=generated_link.link)
 
     async def change_role(
@@ -163,8 +182,16 @@ class UserService:
 
         if new_role.id != user.role_id:
             await self._ensure_not_last_admin(user, action="move the last admin to another role")
+            old_role = await self.role_service.get_role(user.role_id)
             user.role_id = new_role.id
             await self.user_repository.save_user(user)
+            await self.audit_log_service.record(
+                acting_user,
+                AuditAction.USER_ROLE_CHANGED,
+                user.id,
+                user.email,
+                {"role": {"from": old_role.name, "to": new_role.name}},
+            )
         return self._to_response_with_role_name(user, new_role.name)
 
     async def disable_user(self, user_id: uuid.UUID, acting_user: AuthenticatedUser) -> UserResponse:
@@ -180,10 +207,11 @@ class UserService:
         await self.user_repository.save_user(user)
         # Last, so that if Supabase Auth fails the whole change is rolled back.
         await self.auth_service.ban_user(user.id)
+        await self.audit_log_service.record(acting_user, AuditAction.USER_DISABLED, user.id, user.email)
         # Stopping the user's running instances is added together with the instances module.
         return await self._to_response(user)
 
-    async def enable_user(self, user_id: uuid.UUID) -> UserResponse:
+    async def enable_user(self, user_id: uuid.UUID, acting_user: AuthenticatedUser) -> UserResponse:
         user = await self._get_user_or_raise(user_id)
         if user.status != UserStatus.DISABLED:
             return await self._to_response(user)
@@ -192,6 +220,7 @@ class UserService:
         user.disabled_at = None
         await self.user_repository.save_user(user)
         await self.auth_service.unban_user(user.id)
+        await self.audit_log_service.record(acting_user, AuditAction.USER_ENABLED, user.id, user.email)
         # Restarting the instances that were stopped by disabling is added together with the instances module.
         return await self._to_response(user)
 
@@ -225,12 +254,16 @@ class UserService:
         quota_override = await self.user_repository.get_quota_override(user.id) or UserQuotaOverride(
             user_id=user.id
         )
+        overrides_before = QuotaOverrideValues.model_validate(quota_override).model_dump()
         quota_override.maximum_instances = request.maximum_instances
         quota_override.maximum_cpu_cores = request.maximum_cpu_cores
         quota_override.maximum_memory_in_gigabytes = request.maximum_memory_in_gigabytes
         quota_override.maximum_disk_in_gigabytes = request.maximum_disk_in_gigabytes
         quota_override.updated_by_user_id = acting_user.id
         await self.user_repository.save_quota_override(quota_override)
+        changes = self.audit_log_service.describe_changes(overrides_before, request.model_dump())
+        if changes:
+            await self.audit_log_service.record(acting_user, AuditAction.USER_QUOTA_CHANGED, user.id, user.email, changes)
         return await self.get_quota(user.id)
 
     # ── Permission overrides ─────────────────────────────────────────────────
@@ -261,6 +294,10 @@ class UserService:
                 "You can only grant permissions you have yourself. Missing: " + ", ".join(sorted(missing_permission_keys))
             )
 
+        overrides_before = {
+            override.permission_key: override.effect
+            for override in await self.user_repository.list_permission_overrides(user.id)
+        }
         await self.user_repository.replace_permission_overrides(
             user.id,
             [
@@ -273,6 +310,14 @@ class UserService:
                 for override in request.overrides
             ],
         )
+        overrides_after = {override.permission_key.value: override.effect.value for override in request.overrides}
+        changes = self.audit_log_service.describe_changes(
+            overrides_before, overrides_after | {key: None for key in overrides_before if key not in overrides_after}
+        )
+        if changes:
+            await self.audit_log_service.record(
+                acting_user, AuditAction.USER_PERMISSIONS_CHANGED, user.id, user.email, changes
+            )
         return await self.get_effective_permissions(user.id)
 
     # ── Rules shared by the methods above ────────────────────────────────────
