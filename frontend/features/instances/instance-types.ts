@@ -14,6 +14,11 @@ export type InstanceStatus =
 /** Statuses where a background job is still working, so the list must keep refreshing. */
 export const CHANGING_STATUSES: readonly InstanceStatus[] = ["pending", "creating", "starting", "stopping", "deleting"]
 
+/** The steps the Mac goes through to create an instance, in order (backend: VirtualMachineCreationStep). */
+export const CREATION_STEPS = ["getting_image", "starting", "waiting_for_network", "adding_ssh_keys"] as const
+
+export type CreationStep = (typeof CREATION_STEPS)[number]
+
 export type InstanceImage = {
   id: string
   name: string
@@ -34,6 +39,10 @@ export type Instance = {
   ip_address: string | null
   ssh_command: string | null
   failure_message: string | null
+  /** While creating: the current step, and the base image download percentage when it is known. */
+  creation_step: CreationStep | null
+  download_percent: number | null
+  status_changed_at: string
   expires_at: string | null
   last_started_at: string | null
   last_stopped_at: string | null

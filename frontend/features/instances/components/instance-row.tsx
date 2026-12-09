@@ -19,6 +19,7 @@ import { useHasPermission, useMyProfile } from "@/features/profile/profile-hooks
 import { useStartInstance, useStopInstance } from "../instance-hooks"
 import type { Instance } from "../instance-types"
 import { DeleteInstanceDialog } from "./delete-instance-dialog"
+import { describeCreationStep, InstanceProgress } from "./instance-progress"
 import { InstanceStatusBadge } from "./instance-status-badge"
 
 const MILLISECONDS_IN_A_DAY = 24 * 60 * 60 * 1000
@@ -84,6 +85,7 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
         ) : null}
         <TableCell>
           <InstanceStatusBadge status={instance.status} />
+          <InstanceProgress instance={instance} />
         </TableCell>
         <TableCell className={`${COLUMN_VISIBILITY.size} text-muted-foreground tabular-nums`}>
           {instance.cpu_cores} CPU · {instance.memory_in_gigabytes} GB · {instance.disk_in_gigabytes} GB
@@ -141,7 +143,12 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
           <TableCell colSpan={showsOwner ? 8 : 7} className="pt-0">
             <div className="flex items-start gap-2 text-xs text-destructive">
               <CircleAlertIcon className="mt-px size-3.5 shrink-0" />
-              <span className="whitespace-normal">{instance.failure_message}</span>
+              <span className="whitespace-normal">
+                {instance.creation_step ? (
+                  <span className="font-medium">Stopped at {describeCreationStep(instance.creation_step)}. </span>
+                ) : null}
+                {instance.failure_message}
+              </span>
             </div>
           </TableCell>
         </TableRow>
