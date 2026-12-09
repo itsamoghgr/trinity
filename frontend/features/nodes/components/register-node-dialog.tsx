@@ -116,16 +116,28 @@ function AgentTokenView({ registration, onDone }: { registration: NodeRegistrati
       <DialogHeader>
         <DialogTitle>{registration.node.name} added</DialogTitle>
         <DialogDescription>
-          Put this agent token in the node-agent&apos;s settings on that Mac. It lets the Mac report to Trinity.
+          On that Mac, in the Trinity folder, run{" "}
+          <code className="font-mono text-xs">bash setup/setup-mac.sh node</code> and paste these two values
+          when it asks. They let the Mac report to Trinity.
         </DialogDescription>
       </DialogHeader>
-      <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
-        <code className="min-w-0 flex-1 truncate font-mono text-xs">{registration.agent_token}</code>
-        <CopyButton text={registration.agent_token} label="agent token" />
+      <div className="flex flex-col gap-1.5">
+        <p className="text-xs text-muted-foreground">Mac id</p>
+        <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
+          <code className="min-w-0 flex-1 truncate font-mono text-xs">{registration.node.id}</code>
+          <CopyButton text={registration.node.id} label="Mac id" />
+        </div>
+      </div>
+      <div className="flex flex-col gap-1.5">
+        <p className="text-xs text-muted-foreground">Agent token</p>
+        <div className="flex items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
+          <code className="min-w-0 flex-1 truncate font-mono text-xs">{registration.agent_token}</code>
+          <CopyButton text={registration.agent_token} label="agent token" />
+        </div>
       </div>
       <div className="flex items-start gap-3 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
         <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
-        <p>This is the only time the token is shown. Copy it now.</p>
+        <p>This is the only time the token is shown. Copy both now.</p>
       </div>
       <DialogFooter>
         <Button onClick={onDone}>Done</Button>
