@@ -26,6 +26,7 @@ export type AuditAction =
   | "instance.delete_requested"
   | "instance.automatically_stopped"
   | "instance.automatically_deleted"
+  | "instance.automatically_failed"
 
 export type AuditLogEntry = {
   id: string

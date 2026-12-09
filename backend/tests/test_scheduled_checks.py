@@ -117,3 +117,34 @@ async def test_mac_without_heartbeats_is_marked_offline(make_node, background_no
     await database_session.refresh(silent_node)
     assert offline_node_names == ["mac-studio-1"]
     assert silent_node.status == "offline"
+
+
+async def test_instance_stuck_after_a_lost_job_is_marked_failed(
+    employee, make_node, make_instance, background_instance_service, database_session, queued_jobs
+):
+    instance = await make_instance(employee, await make_node(), status="creating")
+    instance.status_changed_at = datetime.now(UTC) - timedelta(minutes=45)
+    await database_session.commit()
+
+    await run_scheduled_checks(background_instance_service, database_session)
+
+    await database_session.refresh(instance)
+    assert instance.status == "failed"
+    assert "while it was creating" in instance.failure_message
+    assert queued_jobs == []
+    assert await automatic_audit_entries(database_session) == [
+        ("instance.automatically_failed", {"reason": "stuck while creating", "owner_user_id": str(employee.id)})
+    ]
+
+
+async def test_instance_still_within_its_time_is_not_marked_stuck(
+    employee, make_node, make_instance, background_instance_service, database_session
+):
+    instance = await make_instance(employee, await make_node(), status="creating")
+    instance.status_changed_at = datetime.now(UTC) - timedelta(minutes=25)
+    await database_session.commit()
+
+    await run_scheduled_checks(background_instance_service, database_session)
+
+    await database_session.refresh(instance)
+    assert instance.status == "creating"

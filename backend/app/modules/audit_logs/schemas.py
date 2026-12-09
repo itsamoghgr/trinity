@@ -61,6 +61,7 @@ class AuditAction(StrEnum):
     # Done by Trinity itself (no actor); details say why, for example {"reason": "expired"}.
     INSTANCE_AUTOMATICALLY_STOPPED = "instance.automatically_stopped"
     INSTANCE_AUTOMATICALLY_DELETED = "instance.automatically_deleted"
+    INSTANCE_AUTOMATICALLY_FAILED = "instance.automatically_failed"
 
 
 class AuditLogEntryResponse(BaseModel):

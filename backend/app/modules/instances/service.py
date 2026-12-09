@@ -54,6 +54,17 @@ CREATE_TIMEOUT = timedelta(minutes=30)
 START_OR_STOP_TIMEOUT = timedelta(minutes=5)
 MAXIMUM_FAILURE_MESSAGE_LENGTH = 1000
 
+# A job that ran out of time marks its instance failed by itself. If an instance stays in one of these
+# much longer, its job was lost (for example the worker restarted mid-way), so the checks mark it failed.
+LONGEST_TIME_IN_WORKING_STATUS = {
+    InstanceStatus.PENDING: CREATE_TIMEOUT,
+    InstanceStatus.CREATING: CREATE_TIMEOUT,
+    InstanceStatus.STARTING: START_OR_STOP_TIMEOUT,
+    InstanceStatus.STOPPING: START_OR_STOP_TIMEOUT,
+    InstanceStatus.DELETING: START_OR_STOP_TIMEOUT,
+}
+EXTRA_TIME_BEFORE_MARKING_STUCK = timedelta(minutes=10)
+
 
 class InstanceService:
     def __init__(
@@ -276,6 +287,9 @@ class InstanceService:
         grace_periods_by_owner: dict[uuid.UUID, timedelta] = {}
 
         for listed_instance in await self.instance_repository.list_instances(None):
+            if self._is_stuck(listed_instance, now):
+                await self._mark_stuck_instance_failed(listed_instance.id, now)
+                continue
             if not (self._has_expired(listed_instance, now) or listed_instance.owner_user_id in disabled_user_ids):
                 continue
             # Lock and read again, so a person's action at the same moment is not overwritten.
@@ -328,6 +342,30 @@ class InstanceService:
         owner = await self.user_service.get_user(owner_user_id)
         role = await self.role_service.get_role(owner.role_id)
         return timedelta(days=role.deletion_grace_period_in_days)
+
+    @staticmethod
+    def _is_stuck(instance: Instance, now: datetime) -> bool:
+        longest_time = LONGEST_TIME_IN_WORKING_STATUS.get(InstanceStatus(instance.status))
+        return longest_time is not None and now - instance.status_changed_at > longest_time + EXTRA_TIME_BEFORE_MARKING_STUCK
+
+    async def _mark_stuck_instance_failed(self, instance_id: uuid.UUID, now: datetime) -> None:
+        # Lock and read again: the job may have finished in the meantime.
+        instance = await self.instance_repository.get_instance_by_id_for_update(instance_id)
+        if instance is None or not self._is_stuck(instance, now):
+            return
+        stuck_status = instance.status
+        instance.status = InstanceStatus.FAILED.value
+        instance.failure_message = (
+            f"Trinity lost track of this instance while it was {stuck_status} (for example, it restarted). "
+            "Delete it and create a new one."
+        )
+        instance.creation_step = None
+        instance.download_percent = None
+        await self.instance_repository.save_instance(instance)
+        await self.audit_log_service.record(
+            None, AuditAction.INSTANCE_AUTOMATICALLY_FAILED, instance.id, instance.name,
+            {"reason": f"stuck while {stuck_status}", "owner_user_id": str(instance.owner_user_id)},
+        )
 
     @staticmethod
     def _has_expired(instance: Instance, now: datetime) -> bool:
