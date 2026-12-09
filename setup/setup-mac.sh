@@ -9,7 +9,7 @@
 #                              installs the node-agent (which creates the instances' VMs) and the
 #                              trinity-jump account that ssh passes through.
 #
-# Order: core on Mac #1, then node on Mac #2 and #3. Both are safe to run again, for example to install
+# Order: setup-mac-server.sh on every Mac first, then core on Mac #1, then node on Mac #2 and #3. Both are safe to run again, for example to install
 # a newer version of Trinity: a Mac that already joined keeps its place.
 
 set -euo pipefail
@@ -168,13 +168,26 @@ is_laptop() {
     pmset -g batt | grep -q InternalBattery
 }
 
-keep_this_mac_awake() {
-    step "Keeping this Mac awake and starting it again after a power cut (asks for your password)"
-    if is_laptop; then
-        note "This is a laptop (a test setup), so its sleep settings are left as they are."
-        return
+# The server settings come from setup-mac-server.sh. This only checks the ones Trinity cannot do without,
+# so a Mac that skipped it is noticed now instead of after the first power failure.
+check_server_settings() {
+    step "Checking this Mac's server settings (setup/setup-mac-server.sh)"
+    local missing_settings=()
+    pmset -g | awk '$1 == "sleep" { exit ($2 == 0 ? 0 : 1) }' || missing_settings+=("it may sleep")
+    pmset -g | awk '$1 == "autorestart" { exit ($2 == 1 ? 0 : 1) }' || missing_settings+=("it does not start again after a power failure")
+    [ "$(defaults read /Library/Preferences/com.apple.loginwindow autoLoginUser 2>/dev/null)" = "$(id -un)" ] \
+        || missing_settings+=("it does not log in as $(id -un) by itself")
+    if [ "${#missing_settings[@]}" -eq 0 ]; then
+        note "Never sleeps, starts again after a power failure, logs in by itself."
+    elif is_laptop; then
+        note "This is a laptop (a test setup), so its server settings are not checked."
+    else
+        local missing_setting
+        for missing_setting in "${missing_settings[@]}"; do
+            warn "This Mac is not set up as a server: $missing_setting."
+        done
+        note "Run setup/setup-mac-server.sh, which fixes these."
     fi
-    sudo pmset -a sleep 0 disksleep 0 autorestart 1
 }
 
 # Downloads the Ubuntu image unless this Mac already has it.
@@ -411,7 +424,7 @@ set_up_node() {
 
     install_node_agent "$backend_url" "$node_id" "$agent_token"
     set_up_jump_account "$backend_url" "$node_id" "$agent_token"
-    keep_this_mac_awake
+    check_server_settings
 
     say "Done. Within a minute this Mac shows as online in Admin › Macs."
     note "Keep this user logged in (System Settings › Users & Groups › Automatically log in as),"
