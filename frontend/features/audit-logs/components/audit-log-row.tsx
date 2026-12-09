@@ -29,6 +29,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "instance.start_requested": "started instance",
   "instance.stop_requested": "stopped instance",
   "instance.delete_requested": "deleted instance",
+  "instance.shared": "shared instance",
+  "instance.unshared": "stopped sharing instance",
   "instance.automatically_stopped": "stopped instance",
   "instance.automatically_deleted": "deleted instance",
   "instance.automatically_failed": "marked as failed (stuck)",

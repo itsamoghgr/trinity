@@ -590,3 +590,161 @@ async def test_a_removed_macs_agent_is_refused(client, admin, make_node):
     )
 
     assert response.status_code == 401
+
+
+# ── Sharing ──────────────────────────────────────────────────────────────────
+
+
+async def public_keys_of(database_session, user) -> list[str]:
+    from sqlalchemy import select
+
+    from app.modules.ssh_keys.models import SshKey
+
+    return list(await database_session.scalars(select(SshKey.public_key).where(SshKey.user_id == user.id)))
+
+
+async def create_running_instance(client, owner, ubuntu_image, background_instance_service) -> str:
+    created = await client.post(INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(owner))
+    instance_id = created.json()["id"]
+    await background_instance_service.run_create_job(instance_id)
+    return instance_id
+
+
+async def test_owner_shares_instance_and_coworker_sees_it(
+    client, make_user, add_ssh_key, make_node, ubuntu_image, background_instance_service, queued_jobs
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    await add_ssh_key(owner)
+    await add_ssh_key(coworker)
+    await make_node()
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    coworker_headers = authorization_headers(coworker)
+    queued_jobs.clear()
+
+    response = await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "Coworker@Trinity.test"}, headers=authorization_headers(owner)
+    )
+
+    assert response.status_code == 201
+    assert response.json()["email"] == "coworker@trinity.test"
+    assert queued_jobs == [("instances.update_ssh_keys", instance_id)]
+    listed = (await client.get(INSTANCES_URL, headers=coworker_headers)).json()
+    assert [instance["id"] for instance in listed] == [instance_id]
+    assert listed[0]["is_shared_with_me"] is True
+    assert listed[0]["ssh_command"] is not None
+    owner_view = (await client.get(INSTANCES_URL, headers=authorization_headers(owner))).json()
+    assert owner_view[0]["shared_with_count"] == 1
+    assert owner_view[0]["is_shared_with_me"] is False
+
+
+async def test_sharing_puts_the_coworkers_keys_in_the_running_vm(
+    client, make_user, add_ssh_key, make_node, ubuntu_image, background_instance_service, fake_node_agent,
+    database_session, queued_jobs,
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    await add_ssh_key(owner)
+    await add_ssh_key(coworker)
+    node = await make_node()
+    node_name = node.name
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    owner_keys, coworker_keys = await public_keys_of(database_session, owner), await public_keys_of(database_session, coworker)
+    owner_headers = authorization_headers(owner)
+    coworker_id = coworker.id
+    vm_key = (node_name, f"trinity-{instance_id}")
+    assert fake_node_agent.authorized_keys[vm_key] == owner_keys
+
+    await client.post(f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "coworker@trinity.test"}, headers=owner_headers)
+    await background_instance_service.run_update_ssh_keys_job(instance_id)
+    assert fake_node_agent.authorized_keys[vm_key] == owner_keys + coworker_keys
+
+    removed = await client.delete(f"{INSTANCES_URL}/{instance_id}/shares/{coworker_id}", headers=owner_headers)
+    await background_instance_service.run_update_ssh_keys_job(instance_id)
+
+    assert removed.status_code == 204
+    assert fake_node_agent.authorized_keys[vm_key] == owner_keys
+
+
+async def test_coworker_can_log_in_through_the_jump_account(
+    client, make_user, add_ssh_key, make_node, ubuntu_image, background_instance_service, database_session
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    await add_ssh_key(owner)
+    await add_ssh_key(coworker)
+    node = await make_node()
+    node_id, agent_token = node.id, node.agent_token
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    coworker_key = (await public_keys_of(database_session, coworker))[0]
+    await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "coworker@trinity.test"}, headers=authorization_headers(owner)
+    )
+
+    response = await client.get(
+        f"{INSTANCES_URL}/ssh-jump-keys", params={"node_id": str(node_id)}, headers={"Authorization": f"Bearer {agent_token}"}
+    )
+
+    assert f'permitopen="{FAKE_VIRTUAL_MACHINE_IP_ADDRESS}:22" {coworker_key}' in response.text
+
+
+async def test_coworker_cannot_stop_delete_or_reshare(
+    client, make_user, add_ssh_key, make_node, ubuntu_image, background_instance_service
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    third_person = await make_user(email="third@trinity.test")
+    for person in (owner, coworker, third_person):
+        await add_ssh_key(person)
+    await make_node()
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    coworker_headers = authorization_headers(coworker)
+    await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "coworker@trinity.test"}, headers=authorization_headers(owner)
+    )
+
+    stop = await client.post(f"{INSTANCES_URL}/{instance_id}/stop", headers=coworker_headers)
+    delete = await client.delete(f"{INSTANCES_URL}/{instance_id}", headers=coworker_headers)
+    reshare = await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "third@trinity.test"}, headers=coworker_headers
+    )
+
+    assert (stop.status_code, delete.status_code, reshare.status_code) == (404, 404, 404)
+
+
+async def test_coworker_can_leave_a_shared_instance(
+    client, make_user, add_ssh_key, make_node, ubuntu_image, background_instance_service
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    await add_ssh_key(owner)
+    await add_ssh_key(coworker)
+    await make_node()
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    coworker_id, coworker_headers = coworker.id, authorization_headers(coworker)
+    await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "coworker@trinity.test"}, headers=authorization_headers(owner)
+    )
+
+    response = await client.delete(f"{INSTANCES_URL}/{instance_id}/shares/{coworker_id}", headers=coworker_headers)
+
+    assert response.status_code == 204
+    assert (await client.get(INSTANCES_URL, headers=coworker_headers)).json() == []
+
+
+async def test_sharing_refuses_unknown_people_and_people_without_keys(
+    client, make_user, add_ssh_key, make_node, ubuntu_image, background_instance_service
+):
+    owner = await make_user()
+    await make_user(email="no-key@trinity.test")
+    await make_user(email="disabled@trinity.test", status=UserStatus.DISABLED)
+    await add_ssh_key(owner)
+    await make_node()
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    owner_headers = authorization_headers(owner)
+    owner_email = owner.email
+
+    def share_with(email: str):
+        return client.post(f"{INSTANCES_URL}/{instance_id}/shares", json={"email": email}, headers=owner_headers)
+
+    assert (await share_with("nobody@trinity.test")).status_code == 404
+    assert (await share_with("disabled@trinity.test")).status_code == 404
+    assert (await share_with(owner_email)).status_code == 400
+    no_key = await share_with("no-key@trinity.test")
+    assert no_key.status_code == 409
+    assert "no SSH key" in no_key.json()["detail"]

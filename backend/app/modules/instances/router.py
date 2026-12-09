@@ -7,7 +7,13 @@ from fastapi import APIRouter, Depends, Query, status
 from fastapi.responses import PlainTextResponse
 
 from app.modules.instances.dependencies import get_instance_service
-from app.modules.instances.schemas import InstanceCreateRequest, InstanceImageResponse, InstanceResponse
+from app.modules.instances.schemas import (
+    InstanceCreateRequest,
+    InstanceImageResponse,
+    InstanceResponse,
+    InstanceShareRequest,
+    InstanceShareResponse,
+)
 from app.modules.instances.service import InstanceService
 from app.modules.nodes.dependencies import get_agent_token
 from app.modules.roles.schemas import PermissionKey
@@ -79,3 +85,31 @@ async def delete_instance(
     instance_id: uuid.UUID, current_user: CurrentUser, instance_service: InstanceServiceDependency
 ):
     return await instance_service.delete_instance(instance_id, current_user)
+
+
+# ── Sharing: the owner lets co-workers log in over SSH ───────────────────────
+
+
+@router.get("/instances/{instance_id}/shares", response_model=list[InstanceShareResponse])
+async def list_shares(instance_id: uuid.UUID, current_user: CurrentUser, instance_service: InstanceServiceDependency):
+    return await instance_service.list_shares(instance_id, current_user)
+
+
+@router.post(
+    "/instances/{instance_id}/shares", response_model=InstanceShareResponse, status_code=status.HTTP_201_CREATED
+)
+async def share_instance(
+    instance_id: uuid.UUID,
+    request: InstanceShareRequest,
+    current_user: CurrentUser,
+    instance_service: InstanceServiceDependency,
+):
+    return await instance_service.share_instance(instance_id, request, current_user)
+
+
+@router.delete("/instances/{instance_id}/shares/{user_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def unshare_instance(
+    instance_id: uuid.UUID, user_id: uuid.UUID, current_user: CurrentUser, instance_service: InstanceServiceDependency
+) -> None:
+    """The owner or an admin removes someone; a person can also remove themselves."""
+    await instance_service.unshare_instance(instance_id, user_id, current_user)

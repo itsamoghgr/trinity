@@ -24,6 +24,8 @@ export type AuditAction =
   | "instance.start_requested"
   | "instance.stop_requested"
   | "instance.delete_requested"
+  | "instance.shared"
+  | "instance.unshared"
   | "instance.automatically_stopped"
   | "instance.automatically_deleted"
   | "instance.automatically_failed"

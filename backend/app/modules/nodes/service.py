@@ -197,6 +197,14 @@ class NodeService:
         node = await self._get_node_or_raise(node_id)
         await self.node_repository.delete_virtual_machine(node, virtual_machine_name)
 
+    async def replace_virtual_machine_ssh_keys(
+        self, node_id: uuid.UUID, virtual_machine_name: str, username: str, ssh_public_keys: list[str]
+    ) -> None:
+        node = await self._get_node_or_raise(node_id)
+        await self.node_repository.replace_ssh_keys(
+            node, virtual_machine_name, {"username": username, "ssh_public_keys": ssh_public_keys}
+        )
+
     async def get_virtual_machine(self, node_id: uuid.UUID, virtual_machine_name: str) -> VirtualMachineDetails:
         node = await self._get_node_or_raise(node_id)
         response = await self.node_repository.get_virtual_machine(node, virtual_machine_name)

@@ -22,6 +22,7 @@ from app.modules.instances.service import (
     SCHEDULED_CHECKS_JOB,
     START_INSTANCE_JOB,
     STOP_INSTANCE_JOB,
+    UPDATE_SSH_KEYS_JOB,
     InstanceService,
 )
 from app.modules.nodes.dependencies import get_node_repository, get_node_service
@@ -94,6 +95,11 @@ def stop_instance(instance_id: str) -> None:
 @celery_app.task(name=DELETE_INSTANCE_JOB)
 def delete_instance(instance_id: str) -> None:
     run_instance_job(InstanceService.run_delete_job, instance_id)
+
+
+@celery_app.task(name=UPDATE_SSH_KEYS_JOB)
+def update_ssh_keys(instance_id: str) -> None:
+    run_instance_job(InstanceService.run_update_ssh_keys_job, instance_id)
 
 
 @celery_app.task(name=SCHEDULED_CHECKS_JOB)

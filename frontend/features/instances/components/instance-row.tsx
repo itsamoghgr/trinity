@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { CircleAlertIcon, EllipsisIcon, PlayIcon, SquareIcon, Trash2Icon } from "lucide-react"
+import { CircleAlertIcon, EllipsisIcon, LogOutIcon, PlayIcon, Share2Icon, SquareIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { CopyButton } from "@/components/shared/copy-button"
@@ -16,11 +16,12 @@ import {
 import { TableCell, TableRow } from "@/components/ui/table"
 import { useHasPermission, useMyProfile } from "@/features/profile/profile-hooks"
 
-import { useStartInstance, useStopInstance } from "../instance-hooks"
+import { useStartInstance, useStopInstance, useUnshareInstance } from "../instance-hooks"
 import type { Instance } from "../instance-types"
 import { DeleteInstanceDialog } from "./delete-instance-dialog"
 import { describeCreationStep, InstanceProgress } from "./instance-progress"
 import { InstanceStatusBadge } from "./instance-status-badge"
+import { ShareInstanceDialog } from "./share-instance-dialog"
 
 const MILLISECONDS_IN_A_DAY = 24 * 60 * 60 * 1000
 
@@ -57,17 +58,34 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
   const { data: myProfile } = useMyProfile()
   const canManageAllInstances = useHasPermission("instances.manage_all")
   const [isDeleteOpen, setIsDeleteOpen] = useState(false)
+  const [isShareOpen, setIsShareOpen] = useState(false)
   const startInstance = useStartInstance()
   const stopInstance = useStopInstance()
+  const unshareInstance = useUnshareInstance()
 
   const showsOwner = ownerName !== undefined
   // The backend allows changing an instance to its owner, or to anyone with instances.manage_all.
   const mayChange = instance.owner_user_id === myProfile?.id || canManageAllInstances
   // The backend refuses to start an expired instance; it is deleted after the grace period.
-  const canStart = mayChange && !hasExpired(instance.expires_at) && (instance.status === "stopped" || instance.status === "failed")
+  // Only a stopped instance can be started: the backend refuses the rest (a failed one is deleted instead).
+  const canStart = mayChange && !hasExpired(instance.expires_at) && instance.status === "stopped"
   const canStop = mayChange && instance.status === "running"
   const canDelete = mayChange && instance.status !== "deleting" && instance.status !== "deleted"
+  const canShare = mayChange && instance.status !== "deleting" && instance.status !== "deleted"
   const showsFailure = instance.status === "failed" && instance.failure_message !== null
+
+  function leaveSharedInstance() {
+    if (!myProfile) {
+      return
+    }
+    unshareInstance.mutate(
+      { instanceId: instance.id, userId: myProfile.id },
+      {
+        onSuccess: () => toast.success(`You no longer have access to "${instance.name}".`),
+        onError: (error) => toast.error(error.message),
+      }
+    )
+  }
 
   function runAction(action: typeof startInstance, doneMessage: string) {
     action.mutate(instance.id, {
@@ -79,7 +97,16 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
   return (
     <>
       <TableRow className={showsFailure ? "border-b-0" : undefined}>
-        <TableCell className="pl-4 font-mono font-medium">{instance.name}</TableCell>
+        <TableCell className="pl-4">
+          <span className="font-mono font-medium">{instance.name}</span>
+          {instance.is_shared_with_me ? (
+            <span className="block text-xs text-muted-foreground">Shared by {instance.owner_full_name}</span>
+          ) : instance.shared_with_count > 0 ? (
+            <span className="flex items-center gap-1 text-xs text-muted-foreground">
+              <UsersIcon className="size-3" /> Shared with {instance.shared_with_count}
+            </span>
+          ) : null}
+        </TableCell>
         {showsOwner ? (
           <TableCell className={`${COLUMN_VISIBILITY.owner} text-muted-foreground`}>{ownerName}</TableCell>
         ) : null}
@@ -117,6 +144,16 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end">
+              {instance.is_shared_with_me && !mayChange ? (
+                <DropdownMenuItem disabled={unshareInstance.isPending} onClick={leaveSharedInstance}>
+                  <LogOutIcon /> Remove my access
+                </DropdownMenuItem>
+              ) : (
+                <DropdownMenuItem disabled={!canShare} onClick={() => setIsShareOpen(true)}>
+                  <Share2Icon /> Share
+                </DropdownMenuItem>
+              )}
+              <DropdownMenuSeparator />
               <DropdownMenuItem
                 disabled={!canStart}
                 onClick={() => runAction(startInstance, `Starting "${instance.name}".`)}
@@ -136,6 +173,7 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
             </DropdownMenuContent>
           </DropdownMenu>
           <DeleteInstanceDialog instance={instance} open={isDeleteOpen} onOpenChange={setIsDeleteOpen} />
+          {canShare ? <ShareInstanceDialog instance={instance} open={isShareOpen} onOpenChange={setIsShareOpen} /> : null}
         </TableCell>
       </TableRow>
       {showsFailure ? (

@@ -38,6 +38,13 @@ class VirtualMachineSpecification(BaseModel):
     ssh_public_keys: Annotated[list[str], Field(min_length=1)]
 
 
+class SshKeysReplacement(BaseModel):
+    """The full list of keys that may log in to a running VM: the owner's and those of people it is shared with."""
+
+    username: LinuxUsername
+    ssh_public_keys: Annotated[list[str], Field(min_length=1)]
+
+
 class VirtualMachineDetails(BaseModel):
     name: str
     state: VirtualMachineState

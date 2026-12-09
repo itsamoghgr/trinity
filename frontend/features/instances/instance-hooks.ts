@@ -10,9 +10,12 @@ import {
   deleteInstance,
   fetchEveryonesInstances,
   fetchInstanceImages,
+  fetchInstanceShares,
   fetchMyInstances,
+  shareInstance,
   startInstance,
   stopInstance,
+  unshareInstance,
 } from "./instance-api"
 import { CHANGING_STATUSES, type Instance, type InstanceUsage } from "./instance-types"
 
@@ -23,6 +26,7 @@ const instanceQueryKeys = {
   myInstances: ["instances", "mine"] as const,
   everyonesInstances: ["instances", "everyone"] as const,
   images: ["instance-images"] as const,
+  shares: (instanceId: string) => ["instance-shares", instanceId] as const,
 }
 
 function isChanging(instance: Instance): boolean {
@@ -64,14 +68,17 @@ export function useInstanceImages() {
   })
 }
 
-/** Adds up what my instances use, the same way the backend does: every instance that is not deleted counts. */
+/** Adds up what my instances use, the same way the backend does: every instance I own that is not deleted
+ * counts. Instances shared with me count against their owner, not me. */
 export function useMyInstanceUsage(): { usage: InstanceUsage | undefined; isPending: boolean } {
   const instances = useMyInstances()
   const quota = useMyQuota()
   if (!instances.data || !quota.data) {
     return { usage: undefined, isPending: instances.isPending || quota.isPending }
   }
-  const countedInstances = instances.data.filter((instance) => instance.status !== "deleted")
+  const countedInstances = instances.data.filter(
+    (instance) => instance.status !== "deleted" && !instance.is_shared_with_me
+  )
   const sum = (pick: (instance: Instance) => number) =>
     countedInstances.reduce((total, instance) => total + pick(instance), 0)
   return {
@@ -132,4 +139,39 @@ export function useStopInstance() {
 
 export function useDeleteInstance() {
   return useMutation({ mutationFn: deleteInstance, onSuccess: useShowUpdatedInstance() })
+}
+
+/** Who an instance is shared with. Only loads while the share dialog is open. */
+export function useInstanceShares(instanceId: string, isWanted: boolean) {
+  return useQuery({
+    queryKey: instanceQueryKeys.shares(instanceId),
+    queryFn: () => fetchInstanceShares(instanceId),
+    enabled: isWanted,
+  })
+}
+
+/** After sharing or unsharing: reload who has access, and the lists (they show how many people). */
+function useReloadAfterSharing() {
+  const queryClient = useQueryClient()
+  return (instanceId: string) =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: instanceQueryKeys.shares(instanceId) }),
+      queryClient.invalidateQueries({ queryKey: instanceQueryKeys.allLists }),
+    ])
+}
+
+export function useShareInstance() {
+  const reloadAfterSharing = useReloadAfterSharing()
+  return useMutation({
+    mutationFn: shareInstance,
+    onSuccess: (_share, { instanceId }) => reloadAfterSharing(instanceId),
+  })
+}
+
+export function useUnshareInstance() {
+  const reloadAfterSharing = useReloadAfterSharing()
+  return useMutation({
+    mutationFn: unshareInstance,
+    onSuccess: (_nothing, { instanceId }) => reloadAfterSharing(instanceId),
+  })
 }

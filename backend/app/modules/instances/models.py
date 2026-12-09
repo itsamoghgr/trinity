@@ -1,4 +1,5 @@
-"""Database tables for instances (VMs) and the base images they are created from. Only this module uses them."""
+"""Database tables for instances (VMs), the base images they are created from, and who they are shared with.
+Only this module uses them."""
 
 import uuid
 from datetime import UTC, datetime
@@ -81,3 +82,13 @@ class Instance(CreatedAndUpdatedAtColumns, Base):
         if new_status != self.status:
             self.status_changed_at = datetime.now(UTC)
         return new_status
+
+
+class InstanceShare(CreatedAtColumn, Base):
+    """A person the owner shared an instance with: they may log in to it over SSH, nothing more."""
+
+    __tablename__ = "instance_shares"
+
+    instance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+    shared_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))

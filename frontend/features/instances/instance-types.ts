@@ -30,6 +30,11 @@ export type Instance = {
   id: string
   name: string
   owner_user_id: string
+  owner_full_name: string
+  /** The owner shared it with me: I can log in, but not change it. */
+  is_shared_with_me: boolean
+  /** How many people the owner shared it with. */
+  shared_with_count: number
   node_name: string | null
   image_name: string
   cpu_cores: number
@@ -48,6 +53,14 @@ export type Instance = {
   last_stopped_at: string | null
   created_at: string
   updated_at: string
+}
+
+/** A co-worker the owner shared an instance with (backend: InstanceShareResponse). */
+export type InstanceShare = {
+  user_id: string
+  full_name: string
+  email: string
+  created_at: string
 }
 
 export type InstanceSize = {

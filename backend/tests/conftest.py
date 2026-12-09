@@ -144,6 +144,8 @@ class FakeNodeAgent:
         # Answers to "how is the VM doing?" given, one per question, before the VM is ready.
         # For example {"state": "creating", "creation_step": "getting_image", "download_percent": 40}.
         self.reports_while_creating: list[dict[str, Any]] = []
+        # (Mac name, VM name) → the SSH keys that may log in, as last sent by create or replace.
+        self.authorized_keys: dict[tuple[str, str], list[str]] = {}
 
     def handle(self, node: Node, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
         """Returns the response body, or None for "404 not found"."""
@@ -155,6 +157,7 @@ class FakeNodeAgent:
                 raise ExternalServiceError(f"The node-agent on {node.name} refused the request (500): disk full")
             details = {"name": json["name"], "state": "running", "ip_address": FAKE_VIRTUAL_MACHINE_IP_ADDRESS}
             self.virtual_machines[(node.name, json["name"])] = details
+            self.authorized_keys[(node.name, json["name"])] = list(json["ssh_public_keys"])
             return {"name": json["name"], "state": "creating"}
 
         virtual_machine = self.virtual_machines.get((node.name, path_parts[1])) if len(path_parts) > 1 else None
@@ -166,6 +169,9 @@ class FakeNodeAgent:
             return virtual_machine
         if method == "DELETE":
             del self.virtual_machines[(node.name, path_parts[1])]
+            return {}
+        if method == "PUT" and path_parts[-1] == "ssh-keys":
+            self.authorized_keys[(node.name, path_parts[1])] = list(json["ssh_public_keys"])
             return {}
         if path_parts[-1] == "start":
             virtual_machine.update(state="running", ip_address=FAKE_VIRTUAL_MACHINE_IP_ADDRESS)

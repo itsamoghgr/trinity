@@ -8,6 +8,7 @@ from typing import Annotated
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
 
 from app.modules.nodes.schemas import VirtualMachineCreationStep
+from app.modules.users.schemas import EmailAddress
 
 
 def trim_and_lowercase(value: object) -> object:
@@ -48,10 +49,28 @@ class InstanceCreateRequest(BaseModel):
     disk_in_gigabytes: Annotated[int, Field(ge=10, le=4000)] = 50
 
 
+class InstanceShareRequest(BaseModel):
+    """The co-worker's email, as in their Trinity account."""
+
+    email: EmailAddress
+
+
+class InstanceShareResponse(BaseModel):
+    user_id: uuid.UUID
+    full_name: str
+    email: str
+    created_at: datetime
+
+
 class InstanceResponse(BaseModel):
     id: uuid.UUID
     name: str
     owner_user_id: uuid.UUID
+    owner_full_name: str
+    # True when the owner shared it with the person asking: they may log in, but not change it.
+    is_shared_with_me: bool
+    # How many people the owner shared it with.
+    shared_with_count: int
     node_name: str | None
     image_name: str
     cpu_cores: int

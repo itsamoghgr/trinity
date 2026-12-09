@@ -1,6 +1,6 @@
 import { callBackend } from "@/lib/api-client"
 
-import type { Instance, InstanceCreateRequest, InstanceImage } from "./instance-types"
+import type { Instance, InstanceCreateRequest, InstanceImage, InstanceShare } from "./instance-types"
 
 export function fetchInstanceImages(): Promise<InstanceImage[]> {
   return callBackend<InstanceImage[]>("/api/instance-images")
@@ -29,4 +29,17 @@ export function stopInstance(instanceId: string): Promise<Instance> {
 
 export function deleteInstance(instanceId: string): Promise<Instance> {
   return callBackend<Instance>(`/api/instances/${instanceId}`, { method: "DELETE" })
+}
+
+export function fetchInstanceShares(instanceId: string): Promise<InstanceShare[]> {
+  return callBackend<InstanceShare[]>(`/api/instances/${instanceId}/shares`)
+}
+
+export function shareInstance({ instanceId, email }: { instanceId: string; email: string }): Promise<InstanceShare> {
+  return callBackend<InstanceShare>(`/api/instances/${instanceId}/shares`, { method: "POST", body: { email } })
+}
+
+/** The owner removes someone, or a person removes themselves. */
+export function unshareInstance({ instanceId, userId }: { instanceId: string; userId: string }): Promise<void> {
+  return callBackend<void>(`/api/instances/${instanceId}/shares/${userId}`, { method: "DELETE" })
 }

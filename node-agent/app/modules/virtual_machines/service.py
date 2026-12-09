@@ -11,6 +11,7 @@ from app.core.errors import ConflictError, NotFoundError, TartCommandError
 from app.modules.virtual_machines.repository import VirtualMachineRepository
 from app.modules.virtual_machines.schemas import (
     CreationStep,
+    SshKeysReplacement,
     VirtualMachineDetails,
     VirtualMachineSpecification,
     VirtualMachineState,
@@ -45,6 +46,19 @@ passwd -l "$user_name"
 mkdir -p /etc/ssh/sshd_config.d
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/00-trinity.conf
 systemctl try-reload-or-restart ssh.service 2>/dev/null || systemctl try-reload-or-restart sshd.service 2>/dev/null || true
+"""
+
+
+# Runs inside a running VM as root: replaces the user's authorized_keys with the keys on standard input.
+REPLACE_SSH_KEYS_INSIDE_VIRTUAL_MACHINE = r"""
+set -eu
+user_name="$1"
+home_folder="$(getent passwd "$user_name" | cut -d: -f6)"
+install -d -m 700 -o "$user_name" -g "$user_name" "$home_folder/.ssh"
+cat > "$home_folder/.ssh/authorized_keys.new"
+chown "$user_name:$user_name" "$home_folder/.ssh/authorized_keys.new"
+chmod 600 "$home_folder/.ssh/authorized_keys.new"
+mv "$home_folder/.ssh/authorized_keys.new" "$home_folder/.ssh/authorized_keys"
 """
 
 
@@ -125,6 +139,15 @@ class VirtualMachineService:
         if state == "running":
             await self.virtual_machine_repository.stop(name)
         await self.virtual_machine_repository.delete(name)
+
+    async def replace_ssh_keys(self, name: str, replacement: SshKeysReplacement) -> None:
+        """When an instance is shared or unshared: who may log in changes while the VM keeps running."""
+        existing_names = await self.virtual_machine_repository.list_virtual_machines()
+        if name not in existing_names:
+            raise NotFoundError(f"No VM named {name} on this Mac.")
+        authorized_keys = "\n".join(replacement.ssh_public_keys) + "\n"
+        command = ["sudo", "sh", "-c", REPLACE_SSH_KEYS_INSIDE_VIRTUAL_MACHINE, "trinity-keys", replacement.username]
+        await self.virtual_machine_repository.run_inside(name, command, authorized_keys)
 
     async def _create_in_background(self, specification: VirtualMachineSpecification) -> None:
         name = specification.name

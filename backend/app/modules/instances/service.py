@@ -6,6 +6,7 @@ Uses UserService, RoleService, SshKeyService, NodeService and AuditLogService; n
 """
 
 import asyncio
+import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
@@ -14,12 +15,14 @@ from app.core.configuration import Settings
 from app.core.errors import ConflictError, InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
-from app.modules.instances.models import Instance, InstanceImage
+from app.modules.instances.models import Instance, InstanceImage, InstanceShare
 from app.modules.instances.repository import InstanceRepository
 from app.modules.instances.schemas import (
     InstanceCreateRequest,
     InstanceImageResponse,
     InstanceResponse,
+    InstanceShareRequest,
+    InstanceShareResponse,
     InstanceStatus,
 )
 from app.modules.nodes.schemas import (
@@ -42,6 +45,9 @@ START_INSTANCE_JOB = "instances.start_instance"
 STOP_INSTANCE_JOB = "instances.stop_instance"
 DELETE_INSTANCE_JOB = "instances.delete_instance"
 SCHEDULED_CHECKS_JOB = "instances.run_scheduled_checks"
+UPDATE_SSH_KEYS_JOB = "instances.update_ssh_keys"
+
+logger = logging.getLogger(__name__)
 
 # An expired instance in one of these is deleted once its grace period is over.
 # Instances that are busy (creating, starting, stopping) are left alone and checked again next minute.
@@ -94,36 +100,67 @@ class InstanceService:
     async def list_instances(self, acting_user: AuthenticatedUser, everyone: bool) -> list[InstanceResponse]:
         if everyone and not acting_user.has_permission(PermissionKey.INSTANCES_VIEW_ALL):
             raise PermissionDeniedError("Listing everyone's instances needs the instances.view_all permission.")
-        instances = await self.instance_repository.list_instances(None if everyone else acting_user.id)
+        if everyone:
+            instances = await self.instance_repository.list_instances(None)
+        else:
+            instances = await self.instance_repository.list_instances(acting_user.id)
+            instances += await self.instance_repository.list_instances_shared_with(acting_user.id)
         nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
         images_by_id = {image.id: image for image in await self.instance_repository.list_images(only_enabled=False)}
+        shares = await self.instance_repository.list_shares([instance.id for instance in instances])
+        share_counts: dict[uuid.UUID, int] = {}
+        for share in shares:
+            share_counts[share.instance_id] = share_counts.get(share.instance_id, 0) + 1
+        owner_names: dict[uuid.UUID, str] = {}
+        for instance in instances:
+            if instance.owner_user_id not in owner_names:
+                owner_names[instance.owner_user_id] = (await self.user_service.get_user(instance.owner_user_id)).full_name
         return [
-            self._to_response(instance, images_by_id[instance.image_id], nodes_by_id.get(instance.node_id))
+            self._to_response(
+                instance,
+                images_by_id[instance.image_id],
+                nodes_by_id.get(instance.node_id),
+                owner_full_name=owner_names[instance.owner_user_id],
+                is_shared_with_me=instance.owner_user_id != acting_user.id and not everyone,
+                shared_with_count=share_counts.get(instance.id, 0),
+            )
             for instance in instances
         ]
 
     async def get_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
         instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=False)
-        return await self._to_response_with_lookups(instance)
+        return await self._to_response_with_lookups(instance, acting_user)
 
     async def build_ssh_jump_authorized_keys(self, node_id: uuid.UUID, agent_token: str | None) -> str:
         """The authorized_keys lines for the trinity-jump account on one Mac, asked for by that Mac's sshd.
 
-        Each owner of a running instance on this Mac gets one line per SSH key. The line only allows
-        forwarding to port 22 of that person's own instances, nothing else: no shell, no other address.
+        Each owner of a running instance on this Mac, and each person it is shared with, gets one line
+        per SSH key. The line only allows forwarding to port 22 of the instances that person may log in to,
+        nothing else: no shell, no other address.
         People who are disabled get no lines, so they are locked out at their next connection.
         """
         await self.node_service.authenticate_agent(node_id, agent_token)
         disabled_user_ids = await self.user_service.list_disabled_user_ids()
 
-        ip_addresses_by_owner: dict[uuid.UUID, list[str]] = {}
-        for instance in await self.instance_repository.list_instances_on_node(node_id, InstanceStatus.RUNNING.value):
-            if instance.ip_address is None or instance.owner_user_id in disabled_user_ids:
-                continue
-            ip_addresses_by_owner.setdefault(instance.owner_user_id, []).append(str(instance.ip_address))
+        running_instances = [
+            instance
+            for instance in await self.instance_repository.list_instances_on_node(node_id, InstanceStatus.RUNNING.value)
+            if instance.ip_address is not None
+        ]
+        user_ids_by_instance: dict[uuid.UUID, list[uuid.UUID]] = {
+            instance.id: [instance.owner_user_id] for instance in running_instances
+        }
+        for share in await self.instance_repository.list_shares(list(user_ids_by_instance)):
+            user_ids_by_instance[share.instance_id].append(share.user_id)
+
+        ip_addresses_by_user: dict[uuid.UUID, list[str]] = {}
+        for instance in running_instances:
+            for user_id in user_ids_by_instance[instance.id]:
+                if user_id not in disabled_user_ids:
+                    ip_addresses_by_user.setdefault(user_id, []).append(str(instance.ip_address))
 
         lines = []
-        for owner_user_id, ip_addresses in ip_addresses_by_owner.items():
+        for owner_user_id, ip_addresses in ip_addresses_by_user.items():
             key_options = ",".join(
                 ["restrict", "port-forwarding"] + [f'permitopen="{ip_address}:22"' for ip_address in ip_addresses]
             )
@@ -191,7 +228,10 @@ class InstanceService:
                 "disk_in_gigabytes": instance.disk_in_gigabytes,
             },
         )
-        return self._to_response(instance, image, node)
+        return self._to_response(
+            instance, image, node,
+            owner_full_name=acting_user.full_name, is_shared_with_me=False, shared_with_count=0,
+        )
 
     async def start_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
         return await self._begin_action(
@@ -215,11 +255,111 @@ class InstanceService:
             audit_action=AuditAction.INSTANCE_DELETE_REQUESTED,
         )
 
+    # ── Sharing ──────────────────────────────────────────────────────────────
+
+    async def list_shares(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> list[InstanceShareResponse]:
+        instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=False)
+        return [await self._to_share_response(share) for share in await self.instance_repository.list_shares([instance.id])]
+
+    async def share_instance(
+        self, instance_id: uuid.UUID, request: InstanceShareRequest, acting_user: AuthenticatedUser
+    ) -> InstanceShareResponse:
+        """The owner lets a co-worker log in over SSH. Only the owner (or an admin) can start, stop or delete it."""
+        instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=True, lock=True)
+        if instance.status in {InstanceStatus.DELETING, InstanceStatus.DELETED}:
+            raise ConflictError("This instance is being deleted.")
+        person = await self.user_service.find_active_user_by_email(request.email)
+        if person is None:
+            raise NotFoundError(f"No active Trinity user has the email {request.email}.")
+        if person.id == instance.owner_user_id:
+            raise InvalidRequestError("That is the owner of this instance.")
+        if await self.instance_repository.get_share(instance.id, person.id) is not None:
+            raise ConflictError(f"This instance is already shared with {person.full_name}.")
+        if not await self.ssh_key_service.get_public_keys_of_user(person.id):
+            raise ConflictError(
+                f"{person.full_name} has no SSH key yet. Ask them to add one in Settings › SSH keys, then share again."
+            )
+
+        share = await self.instance_repository.add_share(
+            InstanceShare(instance_id=instance.id, user_id=person.id, shared_by_user_id=acting_user.id)
+        )
+        self._queue_ssh_keys_update(instance)
+        await self.audit_log_service.record(
+            acting_user, AuditAction.INSTANCE_SHARED, instance.id, instance.name,
+            {"shared_with_user_id": str(person.id), "shared_with_email": person.email},
+        )
+        return InstanceShareResponse(
+            user_id=person.id, full_name=person.full_name, email=person.email, created_at=share.created_at
+        )
+
+    async def unshare_instance(
+        self, instance_id: uuid.UUID, user_id: uuid.UUID, acting_user: AuthenticatedUser
+    ) -> None:
+        """The owner (or an admin) takes someone's access away; a person can also remove themselves."""
+        is_leaving = user_id == acting_user.id
+        instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=not is_leaving, lock=True)
+        share = await self.instance_repository.get_share(instance.id, user_id)
+        if share is None:
+            raise NotFoundError("This instance is not shared with that person.")
+        person = await self.user_service.get_user(user_id)
+        await self.instance_repository.delete_share(share)
+        self._queue_ssh_keys_update(instance)
+        await self.audit_log_service.record(
+            acting_user, AuditAction.INSTANCE_UNSHARED, instance.id, instance.name,
+            {"shared_with_user_id": str(person.id), "shared_with_email": person.email},
+        )
+
+    def _queue_ssh_keys_update(self, instance: Instance) -> None:
+        # A running VM gets the new keys straight away; a stopped one gets them when it starts,
+        # and one being created gets them when creating finishes.
+        if instance.status == InstanceStatus.RUNNING:
+            self.instance_repository.queue_job_after_commit(UPDATE_SSH_KEYS_JOB, instance.id)
+
+    async def _to_share_response(self, share: InstanceShare) -> InstanceShareResponse:
+        person = await self.user_service.get_user(share.user_id)
+        return InstanceShareResponse(
+            user_id=person.id, full_name=person.full_name, email=person.email, created_at=share.created_at
+        )
+
+    async def _keys_that_may_log_in(self, instance: Instance) -> list[str]:
+        """The owner's keys and those of the people the instance is shared with (disabled people excluded)."""
+        disabled_user_ids = await self.user_service.list_disabled_user_ids()
+        user_ids = [instance.owner_user_id] + [
+            share.user_id for share in await self.instance_repository.list_shares([instance.id])
+        ]
+        keys: list[str] = []
+        for user_id in user_ids:
+            if user_id not in disabled_user_ids:
+                keys += await self.ssh_key_service.get_public_keys_of_user(user_id)
+        return keys
+
+    async def _send_ssh_keys(self, instance: Instance, image: InstanceImage) -> None:
+        keys = await self._keys_that_may_log_in(instance)
+        if keys:
+            await self.node_service.replace_virtual_machine_ssh_keys(
+                instance.node_id, instance.tart_vm_name, image.default_username, keys
+            )
+
+    async def _send_ssh_keys_without_failing(self, instance: Instance) -> None:
+        """After start or create: the VM works even if this fails; the next share change or start retries."""
+        try:
+            await self._send_ssh_keys(instance, await self.instance_repository.get_image_by_id(instance.image_id))
+        except Exception:
+            logger.exception("Could not update the SSH keys inside %s", instance.tart_vm_name)
+
     # ── Background jobs (called from app/worker.py) ──────────────────────────
+
+    async def run_update_ssh_keys_job(self, instance_id: uuid.UUID) -> None:
+        instance = await self.instance_repository.get_instance_by_id(instance_id)
+        if instance is None or instance.status != InstanceStatus.RUNNING:
+            return  # not running: it gets the keys when it starts
+        await self._send_ssh_keys_without_failing(instance)
+
 
     async def run_create_job(self, instance_id: uuid.UUID) -> None:
         async def create(instance: Instance) -> None:
             image = await self.instance_repository.get_image_by_id(instance.image_id)
+            keys_sent = await self._keys_that_may_log_in(instance)
             await self.node_service.create_virtual_machine(
                 instance.node_id,
                 VirtualMachineSpecification(
@@ -229,13 +369,16 @@ class InstanceService:
                     cpu_cores=instance.cpu_cores,
                     memory_in_gigabytes=instance.memory_in_gigabytes,
                     disk_in_gigabytes=instance.disk_in_gigabytes,
-                    ssh_public_keys=await self.ssh_key_service.get_public_keys_of_user(instance.owner_user_id),
+                    ssh_public_keys=keys_sent,
                 ),
             )
             details = await self._wait_for_state(
                 instance, VirtualMachineState.RUNNING, CREATE_TIMEOUT, on_progress=self._save_creation_progress
             )
             self._mark_running(instance, details)
+            # Shared or unshared while it was being created: send the keys as they are now.
+            if await self._keys_that_may_log_in(instance) != keys_sent:
+                await self._send_ssh_keys_without_failing(instance)
 
         await self._run_job(instance_id, InstanceStatus.PENDING, InstanceStatus.CREATING, create)
 
@@ -244,6 +387,8 @@ class InstanceService:
             await self.node_service.start_virtual_machine(instance.node_id, instance.tart_vm_name)
             details = await self._wait_for_state(instance, VirtualMachineState.RUNNING, START_OR_STOP_TIMEOUT)
             self._mark_running(instance, details)
+            # Sharing may have changed while it was stopped.
+            await self._send_ssh_keys_without_failing(instance)
 
         await self._run_job(instance_id, InstanceStatus.STARTING, InstanceStatus.STARTING, start)
 
@@ -458,7 +603,7 @@ class InstanceService:
         # When an admin acts on someone else's instance, the log says whose it was.
         details = {} if instance.owner_user_id == acting_user.id else {"owner_user_id": str(instance.owner_user_id)}
         await self.audit_log_service.record(acting_user, audit_action, instance.id, instance.name, details)
-        return await self._to_response_with_lookups(instance)
+        return await self._to_response_with_lookups(instance, acting_user)
 
     async def _ensure_within_quota(self, user_id: uuid.UUID, request: InstanceCreateRequest) -> None:
         quota = (await self.user_service.get_quota(user_id)).effective
@@ -480,7 +625,8 @@ class InstanceService:
     async def _get_instance_for(
         self, instance_id: uuid.UUID, acting_user: AuthenticatedUser, wants_to_change: bool, lock: bool = False
     ) -> Instance:
-        """Owners see and change their own instances; others need the view-all or manage-all permission.
+        """Owners see and change their own instances; people it is shared with can see it (not change it);
+        others need the view-all or manage-all permission.
         Instances someone may not see are reported as not found, so their existence is not revealed."""
         if lock:
             instance = await self.instance_repository.get_instance_by_id_for_update(instance_id)
@@ -494,6 +640,7 @@ class InstanceService:
             is_owner
             or acting_user.has_permission(PermissionKey.INSTANCES_VIEW_ALL)
             or acting_user.has_permission(PermissionKey.INSTANCES_MANAGE_ALL)
+            or await self.instance_repository.get_share(instance.id, acting_user.id) is not None
         )
         if not can_see:
             raise NotFoundError("Instance not found.")
@@ -501,13 +648,25 @@ class InstanceService:
             raise NotFoundError("Instance not found.")
         return instance
 
-    async def _to_response_with_lookups(self, instance: Instance) -> InstanceResponse:
+    async def _to_response_with_lookups(self, instance: Instance, acting_user: AuthenticatedUser) -> InstanceResponse:
         image = await self.instance_repository.get_image_by_id(instance.image_id)
         node = await self.node_service.get_node(instance.node_id) if instance.node_id else None
-        return self._to_response(instance, image, node)
+        owner = await self.user_service.get_user(instance.owner_user_id)
+        return self._to_response(
+            instance, image, node,
+            owner_full_name=owner.full_name,
+            is_shared_with_me=await self.instance_repository.get_share(instance.id, acting_user.id) is not None,
+            shared_with_count=len(await self.instance_repository.list_shares([instance.id])),
+        )
 
     def _to_response(
-        self, instance: Instance, image: InstanceImage, node: NodeResponse | None
+        self,
+        instance: Instance,
+        image: InstanceImage,
+        node: NodeResponse | None,
+        owner_full_name: str,
+        is_shared_with_me: bool,
+        shared_with_count: int,
     ) -> InstanceResponse:
         ip_address = str(instance.ip_address) if instance.ip_address is not None else None
         ssh_command = None
@@ -518,6 +677,9 @@ class InstanceService:
             id=instance.id,
             name=instance.name,
             owner_user_id=instance.owner_user_id,
+            owner_full_name=owner_full_name,
+            is_shared_with_me=is_shared_with_me,
+            shared_with_count=shared_with_count,
             node_name=node.name if node else None,
             image_name=image.name,
             cpu_cores=instance.cpu_cores,

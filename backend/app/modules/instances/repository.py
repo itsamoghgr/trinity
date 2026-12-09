@@ -1,4 +1,4 @@
-"""Data access for instances: the instances and instance_images tables, and queuing background jobs.
+"""Data access for instances: the instances, instance_images and instance_shares tables, and queuing background jobs.
 
 Only InstanceService uses this repository.
 """
@@ -12,7 +12,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError
-from app.modules.instances.models import Instance, InstanceImage
+from app.modules.instances.models import Instance, InstanceImage, InstanceShare
 
 JOBS_WAITING_FOR_COMMIT = "instance_jobs_waiting_for_commit"
 
@@ -65,6 +65,39 @@ class InstanceRepository:
         return await self.database_session.scalar(
             select(Instance).where(Instance.id == instance_id).with_for_update()
         )
+
+    async def list_instances_shared_with(self, user_id: uuid.UUID) -> list[Instance]:
+        query = (
+            select(Instance)
+            .join(InstanceShare, InstanceShare.instance_id == Instance.id)
+            .where(InstanceShare.user_id == user_id, Instance.deleted_at.is_(None))
+            .order_by(Instance.created_at)
+        )
+        return list(await self.database_session.scalars(query))
+
+    # ── Sharing ──────────────────────────────────────────────────────────────
+
+    async def list_shares(self, instance_ids: list[uuid.UUID]) -> list[InstanceShare]:
+        if not instance_ids:
+            return []
+        query = (
+            select(InstanceShare)
+            .where(InstanceShare.instance_id.in_(instance_ids))
+            .order_by(InstanceShare.created_at)
+        )
+        return list(await self.database_session.scalars(query))
+
+    async def get_share(self, instance_id: uuid.UUID, user_id: uuid.UUID) -> InstanceShare | None:
+        return await self.database_session.get(InstanceShare, (instance_id, user_id))
+
+    async def add_share(self, share: InstanceShare) -> InstanceShare:
+        self.database_session.add(share)
+        await self._save_changes(conflict_message="This instance is already shared with that person.")
+        return share
+
+    async def delete_share(self, share: InstanceShare) -> None:
+        await self.database_session.delete(share)
+        await self.database_session.flush()
 
     async def get_usage_of_owner(self, owner_user_id: uuid.UUID) -> ResourceUsage:
         row = (

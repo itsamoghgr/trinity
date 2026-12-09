@@ -108,6 +108,12 @@ class UserService:
         """Whether this email already has a Trinity account, in any status."""
         return await self.user_repository.get_user_by_email(email.strip().lower()) is not None
 
+    async def find_active_user_by_email(self, email: str) -> UserResponse | None:
+        user = await self.user_repository.get_user_by_email(email.strip().lower())
+        if user is None or user.status != UserStatus.ACTIVE:
+            return None
+        return await self._to_response(user)
+
     async def get_user(self, user_id: uuid.UUID) -> UserResponse:
         return await self._to_response(await self._get_user_or_raise(user_id))
 
