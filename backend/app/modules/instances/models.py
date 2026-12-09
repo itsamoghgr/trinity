@@ -1,5 +1,5 @@
-"""Database tables for instances (VMs), the base images they are created from, and who they are shared with.
-Only this module uses them."""
+"""Database tables for instances (VMs), the base images they are created from, who they are shared with,
+and which of the owner's SSH keys may log in. Only this module uses them."""
 
 import uuid
 from datetime import UTC, datetime
@@ -92,3 +92,15 @@ class InstanceShare(CreatedAtColumn, Base):
     instance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), primary_key=True)
     user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
     shared_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
+
+
+class InstanceSshKey(CreatedAtColumn, Base):
+    """One of the owner's SSH keys that may log in to the instance. The owner chooses them;
+    people the instance is shared with log in with all of their own keys."""
+
+    __tablename__ = "instance_ssh_keys"
+
+    instance_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instances.id", ondelete="CASCADE"), primary_key=True)
+    ssh_key_id: Mapped[uuid.UUID] = mapped_column(
+        ForeignKey("ssh_keys.id", ondelete="CASCADE"), primary_key=True, index=True
+    )

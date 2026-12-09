@@ -152,7 +152,7 @@ class VirtualMachineService:
         await self.virtual_machine_repository.delete(name)
 
     async def replace_ssh_keys(self, name: str, replacement: SshKeysReplacement) -> None:
-        """When an instance is shared or unshared: who may log in changes while the VM keeps running."""
+        """Who may log in changed (sharing, or the owner's chosen keys) while the VM keeps running."""
         existing_names = await self.virtual_machine_repository.list_virtual_machines()
         if name not in existing_names:
             raise NotFoundError(f"No VM named {name} on this Mac.")

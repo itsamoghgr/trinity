@@ -66,6 +66,8 @@ class AuditAction(StrEnum):
     INSTANCE_DELETE_REQUESTED = "instance.delete_requested"
     INSTANCE_SHARED = "instance.shared"
     INSTANCE_UNSHARED = "instance.unshared"
+    # The owner (or an admin) changed which of the owner's SSH keys may log in.
+    INSTANCE_SSH_KEYS_CHANGED = "instance.ssh_keys_changed"
     # Done by Trinity itself (no actor); details say why, for example {"reason": "expired"}.
     INSTANCE_AUTOMATICALLY_STOPPED = "instance.automatically_stopped"
     INSTANCE_AUTOMATICALLY_DELETED = "instance.automatically_deleted"

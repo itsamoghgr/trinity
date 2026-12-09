@@ -23,6 +23,8 @@ from app.modules.instances.schemas import (
     InstanceResponse,
     InstanceShareRequest,
     InstanceShareResponse,
+    InstanceSshKeyResponse,
+    InstanceSshKeysRequest,
     InstanceStatus,
 )
 from app.modules.nodes.schemas import (
@@ -36,6 +38,7 @@ from app.modules.nodes.schemas import (
 from app.modules.nodes.service import NodeService
 from app.modules.roles.schemas import PermissionKey
 from app.modules.roles.service import RoleService
+from app.modules.ssh_keys.schemas import SshKeyResponse
 from app.modules.ssh_keys.service import SshKeyService
 from app.modules.users.schemas import AuthenticatedUser
 from app.modules.users.service import UserService
@@ -112,6 +115,7 @@ class InstanceService:
         share_counts: dict[uuid.UUID, int] = {}
         for share in shares:
             share_counts[share.instance_id] = share_counts.get(share.instance_id, 0) + 1
+        chosen_keys = await self._chosen_ssh_keys_of([instance.id for instance in instances])
         owner_names: dict[uuid.UUID, str] = {}
         for instance in instances:
             if instance.owner_user_id not in owner_names:
@@ -124,6 +128,7 @@ class InstanceService:
                 owner_full_name=owner_names[instance.owner_user_id],
                 is_shared_with_me=instance.owner_user_id != acting_user.id and not everyone,
                 shared_with_count=share_counts.get(instance.id, 0),
+                ssh_keys=chosen_keys.get(instance.id, []),
             )
             for instance in instances
         ]
@@ -135,9 +140,9 @@ class InstanceService:
     async def build_ssh_jump_authorized_keys(self, node_id: uuid.UUID, agent_token: str | None) -> str:
         """The authorized_keys lines for the trinity-jump account on one Mac, asked for by that Mac's sshd.
 
-        Each owner of a running instance on this Mac, and each person it is shared with, gets one line
-        per SSH key. The line only allows forwarding to port 22 of the instances that person may log in to,
-        nothing else: no shell, no other address.
+        One line per SSH key: the keys each owner chose for their running instances on this Mac, and all keys
+        of the people those instances are shared with. A line only allows forwarding to port 22 of the
+        instances that key may log in to, nothing else: no shell, no other address.
         People who are disabled get no lines, so they are locked out at their next connection.
         """
         await self.node_service.authenticate_agent(node_id, agent_token)
@@ -148,25 +153,36 @@ class InstanceService:
             for instance in await self.instance_repository.list_instances_on_node(node_id, InstanceStatus.RUNNING.value)
             if instance.ip_address is not None
         ]
-        user_ids_by_instance: dict[uuid.UUID, list[uuid.UUID]] = {
-            instance.id: [instance.owner_user_id] for instance in running_instances
-        }
-        for share in await self.instance_repository.list_shares(list(user_ids_by_instance)):
-            user_ids_by_instance[share.instance_id].append(share.user_id)
+        ip_addresses_by_public_key: dict[str, list[str]] = {}
 
-        ip_addresses_by_user: dict[uuid.UUID, list[str]] = {}
+        def allow(public_key: str, ip_address: str) -> None:
+            ip_addresses = ip_addresses_by_public_key.setdefault(public_key, [])
+            if ip_address not in ip_addresses:
+                ip_addresses.append(ip_address)
+
+        # Owners: only the keys they chose for each instance.
+        ip_address_by_instance = {instance.id: str(instance.ip_address) for instance in running_instances}
+        chosen_keys = await self._chosen_ssh_keys_of(list(ip_address_by_instance))
         for instance in running_instances:
-            for user_id in user_ids_by_instance[instance.id]:
-                if user_id not in disabled_user_ids:
-                    ip_addresses_by_user.setdefault(user_id, []).append(str(instance.ip_address))
+            if instance.owner_user_id not in disabled_user_ids:
+                for ssh_key in chosen_keys.get(instance.id, []):
+                    allow(ssh_key.public_key, ip_address_by_instance[instance.id])
+        # People an instance is shared with: all of their keys.
+        public_keys_by_user: dict[uuid.UUID, list[str]] = {}
+        for share in await self.instance_repository.list_shares(list(ip_address_by_instance)):
+            if share.user_id in disabled_user_ids:
+                continue
+            if share.user_id not in public_keys_by_user:
+                public_keys_by_user[share.user_id] = await self.ssh_key_service.get_public_keys_of_user(share.user_id)
+            for public_key in public_keys_by_user[share.user_id]:
+                allow(public_key, ip_address_by_instance[share.instance_id])
 
         lines = []
-        for owner_user_id, ip_addresses in ip_addresses_by_user.items():
+        for public_key, ip_addresses in ip_addresses_by_public_key.items():
             key_options = ",".join(
                 ["restrict", "port-forwarding"] + [f'permitopen="{ip_address}:22"' for ip_address in ip_addresses]
             )
-            for public_key in await self.ssh_key_service.get_public_keys_of_user(owner_user_id):
-                lines.append(f"{key_options} {public_key}")
+            lines.append(f"{key_options} {public_key}")
         return "".join(line + "\n" for line in lines)
 
     # ── Actions from the portal ──────────────────────────────────────────────
@@ -181,8 +197,10 @@ class InstanceService:
             raise InvalidRequestError(
                 f"{image.name} needs a disk of at least {image.minimum_disk_in_gigabytes} GB."
             )
-        if not await self.ssh_key_service.get_public_keys_of_user(acting_user.id):
+        my_ssh_keys = await self.ssh_key_service.list_my_keys(acting_user.id)
+        if not my_ssh_keys:
             raise ConflictError("Add an SSH public key to your profile first, so you can log in to the instance.")
+        chosen_ssh_keys = self._pick_owner_keys(request.ssh_key_ids, my_ssh_keys)
 
         await self._ensure_within_quota(acting_user.id, request)
         role = await self.role_service.get_role(acting_user.role_id)
@@ -215,6 +233,9 @@ class InstanceService:
                 ),
             )
         )
+        await self.instance_repository.replace_instance_ssh_keys(
+            instance.id, [ssh_key.id for ssh_key in chosen_ssh_keys]
+        )
         self.instance_repository.queue_job_after_commit(CREATE_INSTANCE_JOB, instance.id)
         await self.audit_log_service.record(
             acting_user,
@@ -227,11 +248,13 @@ class InstanceService:
                 "cpu_cores": instance.cpu_cores,
                 "memory_in_gigabytes": instance.memory_in_gigabytes,
                 "disk_in_gigabytes": instance.disk_in_gigabytes,
+                "ssh_keys": [ssh_key.name for ssh_key in chosen_ssh_keys],
             },
         )
         return self._to_response(
             instance, image, node,
             owner_full_name=acting_user.full_name, is_shared_with_me=False, shared_with_count=0,
+            ssh_keys=chosen_ssh_keys,
         )
 
     async def start_instance(self, instance_id: uuid.UUID, acting_user: AuthenticatedUser) -> InstanceResponse:
@@ -255,6 +278,69 @@ class InstanceService:
             new_status=InstanceStatus.DELETING, job_name=DELETE_INSTANCE_JOB, action="delete",
             audit_action=AuditAction.INSTANCE_DELETE_REQUESTED,
         )
+
+    # ── The owner's SSH keys ─────────────────────────────────────────────────
+
+    async def change_ssh_keys(
+        self, instance_id: uuid.UUID, request: InstanceSshKeysRequest, acting_user: AuthenticatedUser
+    ) -> InstanceResponse:
+        """The owner (or an admin) chooses which of the owner's keys may log in. A running VM gets them at once."""
+        instance = await self._get_instance_for(instance_id, acting_user, wants_to_change=True, lock=True)
+        if instance.status in {InstanceStatus.DELETING, InstanceStatus.DELETED}:
+            raise ConflictError("This instance is being deleted.")
+        owner_ssh_keys = await self.ssh_key_service.list_my_keys(instance.owner_user_id)
+        chosen_ssh_keys = self._pick_owner_keys(request.ssh_key_ids, owner_ssh_keys)
+        keys_before = (await self._chosen_ssh_keys_of([instance.id])).get(instance.id, [])
+
+        await self.instance_repository.replace_instance_ssh_keys(
+            instance.id, [ssh_key.id for ssh_key in chosen_ssh_keys]
+        )
+        self._queue_ssh_keys_update(instance)
+        changes = self.audit_log_service.describe_changes(
+            {"ssh_keys": [ssh_key.name for ssh_key in keys_before]},
+            {"ssh_keys": [ssh_key.name for ssh_key in chosen_ssh_keys]},
+        )
+        if changes:
+            if instance.owner_user_id != acting_user.id:
+                changes["owner_user_id"] = str(instance.owner_user_id)
+            await self.audit_log_service.record(
+                acting_user, AuditAction.INSTANCE_SSH_KEYS_CHANGED, instance.id, instance.name, changes
+            )
+        return await self._to_response_with_lookups(instance, acting_user)
+
+    async def stop_using_ssh_key(self, owner_user_id: uuid.UUID, ssh_key_id: uuid.UUID) -> None:
+        """Before a person deletes one of their keys: take it off their instances, running ones at once."""
+        for instance_id in await self.instance_repository.remove_ssh_key_from_instances(owner_user_id, ssh_key_id):
+            instance = await self.instance_repository.get_instance_by_id(instance_id)
+            if instance is not None:
+                self._queue_ssh_keys_update(instance)
+
+    @staticmethod
+    def _pick_owner_keys(
+        requested_ssh_key_ids: list[uuid.UUID] | None, owner_ssh_keys: list[SshKeyResponse]
+    ) -> list[SshKeyResponse]:
+        """The owner's keys that were asked for (all of them when none were named), in the owner's order."""
+        if requested_ssh_key_ids is None:
+            return owner_ssh_keys
+        owner_ssh_key_ids = {ssh_key.id for ssh_key in owner_ssh_keys}
+        if any(ssh_key_id not in owner_ssh_key_ids for ssh_key_id in requested_ssh_key_ids):
+            raise InvalidRequestError("Only the owner's own SSH keys can be chosen. Reload the page and try again.")
+        chosen_ssh_keys = [ssh_key for ssh_key in owner_ssh_keys if ssh_key.id in set(requested_ssh_key_ids)]
+        if not chosen_ssh_keys:
+            raise InvalidRequestError("Choose at least one SSH key, so the owner can log in.")
+        return chosen_ssh_keys
+
+    async def _chosen_ssh_keys_of(self, instance_ids: list[uuid.UUID]) -> dict[uuid.UUID, list[SshKeyResponse]]:
+        """For each instance, the owner's keys chosen for it, oldest key first."""
+        chosen_rows = await self.instance_repository.list_instance_ssh_keys(instance_ids)
+        instance_ids_by_key: dict[uuid.UUID, list[uuid.UUID]] = {}
+        for chosen_row in chosen_rows:
+            instance_ids_by_key.setdefault(chosen_row.ssh_key_id, []).append(chosen_row.instance_id)
+        chosen_keys: dict[uuid.UUID, list[SshKeyResponse]] = {}
+        for ssh_key in await self.ssh_key_service.list_keys_by_ids(list(instance_ids_by_key)):
+            for instance_id in instance_ids_by_key[ssh_key.id]:
+                chosen_keys.setdefault(instance_id, []).append(ssh_key)
+        return chosen_keys
 
     # ── Sharing ──────────────────────────────────────────────────────────────
 
@@ -323,26 +409,27 @@ class InstanceService:
         )
 
     async def _keys_that_may_log_in(self, instance: Instance) -> list[str]:
-        """The owner's keys and those of the people the instance is shared with (disabled people excluded)."""
+        """The keys the owner chose, and all keys of the people the instance is shared with
+        (disabled people excluded)."""
         disabled_user_ids = await self.user_service.list_disabled_user_ids()
-        user_ids = [instance.owner_user_id] + [
-            share.user_id for share in await self.instance_repository.list_shares([instance.id])
-        ]
         keys: list[str] = []
-        for user_id in user_ids:
-            if user_id not in disabled_user_ids:
-                keys += await self.ssh_key_service.get_public_keys_of_user(user_id)
+        if instance.owner_user_id not in disabled_user_ids:
+            chosen_keys = (await self._chosen_ssh_keys_of([instance.id])).get(instance.id, [])
+            keys += [ssh_key.public_key for ssh_key in chosen_keys]
+        for share in await self.instance_repository.list_shares([instance.id]):
+            if share.user_id not in disabled_user_ids:
+                keys += await self.ssh_key_service.get_public_keys_of_user(share.user_id)
         return keys
 
     async def _send_ssh_keys(self, instance: Instance, image: InstanceImage) -> None:
+        # Sent even when empty, so a deleted key is taken out of the VM even if it was the last one.
         keys = await self._keys_that_may_log_in(instance)
-        if keys:
-            await self.node_service.replace_virtual_machine_ssh_keys(
-                instance.node_id, instance.tart_vm_name, image.default_username, keys
-            )
+        await self.node_service.replace_virtual_machine_ssh_keys(
+            instance.node_id, instance.tart_vm_name, image.default_username, keys
+        )
 
     async def _send_ssh_keys_without_failing(self, instance: Instance) -> None:
-        """After start or create: the VM works even if this fails; the next share change or start retries."""
+        """After start or create: the VM works even if this fails; the next key or share change, or start, retries."""
         try:
             await self._send_ssh_keys(instance, await self.instance_repository.get_image_by_id(instance.image_id))
         except Exception:
@@ -658,6 +745,7 @@ class InstanceService:
             owner_full_name=owner.full_name,
             is_shared_with_me=await self.instance_repository.get_share(instance.id, acting_user.id) is not None,
             shared_with_count=len(await self.instance_repository.list_shares([instance.id])),
+            ssh_keys=(await self._chosen_ssh_keys_of([instance.id])).get(instance.id, []),
         )
 
     def _to_response(
@@ -668,6 +756,7 @@ class InstanceService:
         owner_full_name: str,
         is_shared_with_me: bool,
         shared_with_count: int,
+        ssh_keys: list[SshKeyResponse],
     ) -> InstanceResponse:
         ip_address = str(instance.ip_address) if instance.ip_address is not None else None
         ssh_command = ssh_username = ssh_jump_host = None
@@ -687,6 +776,10 @@ class InstanceService:
             owner_full_name=owner_full_name,
             is_shared_with_me=is_shared_with_me,
             shared_with_count=shared_with_count,
+            ssh_keys=[
+                InstanceSshKeyResponse(id=ssh_key.id, name=ssh_key.name, fingerprint=ssh_key.fingerprint)
+                for ssh_key in ssh_keys
+            ],
             node_name=node.name if node else None,
             image_name=image.name,
             cpu_cores=instance.cpu_cores,

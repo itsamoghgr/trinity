@@ -1,4 +1,5 @@
-"""Data access for instances: the instances, instance_images and instance_shares tables, and queuing background jobs.
+"""Data access for instances: the instances, instance_images, instance_shares and instance_ssh_keys tables,
+and queuing background jobs.
 
 Only InstanceService uses this repository.
 """
@@ -6,13 +7,13 @@ Only InstanceService uses this repository.
 import uuid
 from dataclasses import dataclass
 
-from sqlalchemy import event, func, select
+from sqlalchemy import delete, event, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import Session
 
 from app.core.errors import ConflictError
-from app.modules.instances.models import Instance, InstanceImage, InstanceShare
+from app.modules.instances.models import Instance, InstanceImage, InstanceShare, InstanceSshKey
 
 JOBS_WAITING_FOR_COMMIT = "instance_jobs_waiting_for_commit"
 
@@ -98,6 +99,31 @@ class InstanceRepository:
     async def delete_share(self, share: InstanceShare) -> None:
         await self.database_session.delete(share)
         await self.database_session.flush()
+
+    # ── The owner's SSH keys chosen for each instance ────────────────────────
+
+    async def list_instance_ssh_keys(self, instance_ids: list[uuid.UUID]) -> list[InstanceSshKey]:
+        if not instance_ids:
+            return []
+        query = select(InstanceSshKey).where(InstanceSshKey.instance_id.in_(instance_ids))
+        return list(await self.database_session.scalars(query))
+
+    async def replace_instance_ssh_keys(self, instance_id: uuid.UUID, ssh_key_ids: list[uuid.UUID]) -> None:
+        await self.database_session.execute(delete(InstanceSshKey).where(InstanceSshKey.instance_id == instance_id))
+        self.database_session.add_all(
+            InstanceSshKey(instance_id=instance_id, ssh_key_id=ssh_key_id) for ssh_key_id in ssh_key_ids
+        )
+        await self.database_session.flush()
+
+    async def remove_ssh_key_from_instances(self, owner_user_id: uuid.UUID, ssh_key_id: uuid.UUID) -> list[uuid.UUID]:
+        """Takes the key off every instance of this owner that had it. Returns those instances' ids."""
+        owned_instance_ids = select(Instance.id).where(Instance.owner_user_id == owner_user_id)
+        result = await self.database_session.execute(
+            delete(InstanceSshKey)
+            .where(InstanceSshKey.ssh_key_id == ssh_key_id, InstanceSshKey.instance_id.in_(owned_instance_ids))
+            .returning(InstanceSshKey.instance_id)
+        )
+        return list(result.scalars())
 
     async def get_usage_of_owner(self, owner_user_id: uuid.UUID) -> ResourceUsage:
         row = (

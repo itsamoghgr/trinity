@@ -25,6 +25,14 @@ class SshKeyRepository:
             select(func.count()).select_from(SshKey).where(SshKey.user_id == user_id)
         )
 
+    async def list_keys_by_ids(self, key_ids: list[uuid.UUID]) -> list[SshKey]:
+        if not key_ids:
+            return []
+        result = await self.database_session.scalars(
+            select(SshKey).where(SshKey.id.in_(key_ids)).order_by(SshKey.created_at)
+        )
+        return list(result)
+
     async def get_key_of_user(self, user_id: uuid.UUID, key_id: uuid.UUID) -> SshKey | None:
         return await self.database_session.scalar(
             select(SshKey).where(SshKey.id == key_id, SshKey.user_id == user_id)

@@ -9,7 +9,12 @@ from app.modules.instances import service as instance_service_module
 from app.modules.instances.models import Instance
 from app.modules.nodes.models import Node
 from app.modules.users.models import UserStatus
-from tests.conftest import FAKE_VIRTUAL_MACHINE_IP_ADDRESS, TEST_NODE_JOIN_CODE, authorization_headers
+from tests.conftest import (
+    FAKE_VIRTUAL_MACHINE_IP_ADDRESS,
+    TEST_NODE_JOIN_CODE,
+    authorization_headers,
+    make_ed25519_public_key,
+)
 
 INSTANCES_URL = "/api/instances"
 
@@ -915,3 +920,164 @@ async def test_sharing_refuses_unknown_people_and_people_without_keys(
     no_key = await share_with("no-key@trinity.test")
     assert no_key.status_code == 409
     assert "no SSH key" in no_key.json()["detail"]
+
+
+# ── Choosing which SSH keys may log in ───────────────────────────────────────
+
+
+async def add_key_through_portal(client, user, name: str) -> dict:
+    response = await client.post(
+        "/api/ssh-keys", json={"name": name, "public_key": make_ed25519_public_key(name)}, headers=authorization_headers(user)
+    )
+    assert response.status_code == 201
+    return response.json()
+
+
+async def test_only_the_chosen_keys_go_into_the_new_vm(
+    client, employee, make_node, ubuntu_image, background_instance_service, fake_node_agent
+):
+    node = await make_node()
+    node_name = node.name
+    work_laptop = await add_key_through_portal(client, employee, "work-laptop")
+    await add_key_through_portal(client, employee, "home-desktop")
+
+    created = await client.post(
+        INSTANCES_URL,
+        json={**instance_request(ubuntu_image.id), "ssh_key_ids": [work_laptop["id"]]},
+        headers=authorization_headers(employee),
+    )
+    instance = created.json()
+    await background_instance_service.run_create_job(instance["id"])
+
+    assert created.status_code == 202
+    assert [ssh_key["name"] for ssh_key in instance["ssh_keys"]] == ["work-laptop"]
+    assert fake_node_agent.authorized_keys[(node_name, f"trinity-{instance['id']}")] == [work_laptop["public_key"]]
+
+
+async def test_without_a_choice_all_my_keys_go_in(client, employee, make_node, ubuntu_image):
+    await make_node()
+    await add_key_through_portal(client, employee, "work-laptop")
+    await add_key_through_portal(client, employee, "home-desktop")
+
+    created = await client.post(INSTANCES_URL, json=instance_request(ubuntu_image.id), headers=authorization_headers(employee))
+
+    assert [ssh_key["name"] for ssh_key in created.json()["ssh_keys"]] == ["work-laptop", "home-desktop"]
+
+
+async def test_choosing_no_key_or_someone_elses_key_is_refused(client, make_user, make_node, ubuntu_image):
+    owner, other_person = await make_user(), await make_user()
+    await make_node()
+    await add_key_through_portal(client, owner, "work-laptop")
+    other_key = await add_key_through_portal(client, other_person, "their-laptop")
+    owner_headers = authorization_headers(owner)
+    request_body = instance_request(ubuntu_image.id)
+
+    no_key = await client.post(INSTANCES_URL, json={**request_body, "ssh_key_ids": []}, headers=owner_headers)
+    their_key = await client.post(
+        INSTANCES_URL, json={**request_body, "ssh_key_ids": [other_key["id"]]}, headers=owner_headers
+    )
+
+    assert no_key.status_code == 400
+    assert their_key.status_code == 400
+
+
+async def test_changing_the_keys_of_a_running_instance_updates_the_vm(
+    client, employee, make_node, ubuntu_image, background_instance_service, fake_node_agent, queued_jobs
+):
+    node = await make_node()
+    node_name = node.name
+    work_laptop = await add_key_through_portal(client, employee, "work-laptop")
+    home_desktop = await add_key_through_portal(client, employee, "home-desktop")
+    instance_id = await create_running_instance(client, employee, ubuntu_image, background_instance_service)
+    queued_jobs.clear()
+
+    response = await client.put(
+        f"{INSTANCES_URL}/{instance_id}/ssh-keys",
+        json={"ssh_key_ids": [home_desktop["id"]]},
+        headers=authorization_headers(employee),
+    )
+    await background_instance_service.run_update_ssh_keys_job(instance_id)
+
+    assert response.status_code == 200
+    assert [ssh_key["name"] for ssh_key in response.json()["ssh_keys"]] == ["home-desktop"]
+    assert queued_jobs == [("instances.update_ssh_keys", instance_id)]
+    assert fake_node_agent.authorized_keys[(node_name, f"trinity-{instance_id}")] == [home_desktop["public_key"]]
+    assert work_laptop["public_key"] not in fake_node_agent.authorized_keys[(node_name, f"trinity-{instance_id}")]
+
+
+async def test_people_it_is_shared_with_cannot_change_the_owners_keys(
+    client, make_user, make_node, ubuntu_image, background_instance_service
+):
+    owner, coworker = await make_user(), await make_user(email="coworker@trinity.test")
+    await make_node()
+    owner_key = await add_key_through_portal(client, owner, "work-laptop")
+    await add_key_through_portal(client, coworker, "their-laptop")
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    await client.post(
+        f"{INSTANCES_URL}/{instance_id}/shares", json={"email": "coworker@trinity.test"}, headers=authorization_headers(owner)
+    )
+
+    response = await client.put(
+        f"{INSTANCES_URL}/{instance_id}/ssh-keys",
+        json={"ssh_key_ids": [owner_key["id"]]},
+        headers=authorization_headers(coworker),
+    )
+
+    assert response.status_code == 404
+
+
+async def test_deleting_a_key_takes_it_out_of_running_vms(
+    client, employee, make_node, ubuntu_image, background_instance_service, fake_node_agent, queued_jobs
+):
+    node = await make_node()
+    node_name = node.name
+    work_laptop = await add_key_through_portal(client, employee, "work-laptop")
+    instance_id = await create_running_instance(client, employee, ubuntu_image, background_instance_service)
+    queued_jobs.clear()
+
+    response = await client.delete(f"/api/ssh-keys/{work_laptop['id']}", headers=authorization_headers(employee))
+    await background_instance_service.run_update_ssh_keys_job(instance_id)
+
+    assert response.status_code == 204
+    assert queued_jobs == [("instances.update_ssh_keys", instance_id)]
+    # It was the only key: the VM is left with none, rather than keeping the deleted one.
+    assert fake_node_agent.authorized_keys[(node_name, f"trinity-{instance_id}")] == []
+    instance = (await client.get(f"{INSTANCES_URL}/{instance_id}", headers=authorization_headers(employee))).json()
+    assert instance["ssh_keys"] == []
+
+
+async def test_deleting_an_unknown_key_changes_no_instance(
+    client, make_user, make_node, ubuntu_image, background_instance_service, queued_jobs
+):
+    owner, other_person = await make_user(), await make_user()
+    await make_node()
+    owner_key = await add_key_through_portal(client, owner, "work-laptop")
+    instance_id = await create_running_instance(client, owner, ubuntu_image, background_instance_service)
+    owner_headers, other_person_headers = authorization_headers(owner), authorization_headers(other_person)
+    queued_jobs.clear()
+
+    response = await client.delete(f"/api/ssh-keys/{owner_key['id']}", headers=other_person_headers)
+
+    assert response.status_code == 404
+    assert queued_jobs == []
+    instance = (await client.get(f"{INSTANCES_URL}/{instance_id}", headers=owner_headers)).json()
+    assert [ssh_key["name"] for ssh_key in instance["ssh_keys"]] == ["work-laptop"]
+
+
+async def test_jump_keys_only_let_in_the_keys_chosen_for_each_instance(
+    client, employee, make_node, ubuntu_image, background_instance_service
+):
+    node = await make_node()
+    work_laptop = await add_key_through_portal(client, employee, "work-laptop")
+    home_desktop = await add_key_through_portal(client, employee, "home-desktop")
+    created = await client.post(
+        INSTANCES_URL,
+        json={**instance_request(ubuntu_image.id), "ssh_key_ids": [work_laptop["id"]]},
+        headers=authorization_headers(employee),
+    )
+    await background_instance_service.run_create_job(created.json()["id"])
+
+    response = await get_jump_keys(client, node)
+
+    assert work_laptop["public_key"] in response.text
+    assert home_desktop["public_key"] not in response.text

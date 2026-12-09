@@ -13,6 +13,7 @@ from app.modules.instances.schemas import (
     InstanceResponse,
     InstanceShareRequest,
     InstanceShareResponse,
+    InstanceSshKeysRequest,
 )
 from app.modules.instances.service import InstanceService
 from app.modules.nodes.dependencies import get_agent_token
@@ -85,6 +86,17 @@ async def delete_instance(
     instance_id: uuid.UUID, current_user: CurrentUser, instance_service: InstanceServiceDependency
 ):
     return await instance_service.delete_instance(instance_id, current_user)
+
+
+@router.put("/instances/{instance_id}/ssh-keys", response_model=InstanceResponse)
+async def change_ssh_keys(
+    instance_id: uuid.UUID,
+    request: InstanceSshKeysRequest,
+    current_user: CurrentUser,
+    instance_service: InstanceServiceDependency,
+):
+    """Which of the owner's SSH keys may log in. A running VM gets them within seconds; a stopped one when it starts."""
+    return await instance_service.change_ssh_keys(instance_id, request, current_user)
 
 
 # ── Sharing: the owner lets co-workers log in over SSH ───────────────────────

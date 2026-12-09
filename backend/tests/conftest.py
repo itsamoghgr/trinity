@@ -81,7 +81,7 @@ from app.modules.auth import service as auth_service_module  # noqa: E402
 from app.modules.auth.dependencies import get_auth_repository, get_auth_service  # noqa: E402
 from app.modules.auth.repository import AuthRepository  # noqa: E402
 from app.modules.instances.dependencies import get_instance_repository, get_instance_service  # noqa: E402
-from app.modules.instances.models import Instance, InstanceImage  # noqa: E402
+from app.modules.instances.models import Instance, InstanceImage, InstanceSshKey  # noqa: E402
 from app.modules.instances.service import InstanceService  # noqa: E402
 from app.modules.nodes.dependencies import get_node_repository, get_node_service  # noqa: E402
 from app.modules.nodes.models import Node  # noqa: E402
@@ -432,7 +432,7 @@ async def ubuntu_image(database_session: AsyncSession) -> InstanceImage:
 def make_instance(
     database_session: AsyncSession, ubuntu_image: InstanceImage
 ) -> Callable[..., Awaitable[Instance]]:
-    """Saves an instance in any status, without going through the portal."""
+    """Saves an instance in any status, without going through the portal. Add the owner's SSH keys first."""
 
     async def create_instance(
         owner: User,
@@ -457,6 +457,9 @@ def make_instance(
             expires_at=expires_at,
         )
         database_session.add(instance)
+        # All of the owner's keys may log in, as when created in the portal without choosing.
+        for ssh_key_id in await database_session.scalars(select(SshKey.id).where(SshKey.user_id == owner.id)):
+            database_session.add(InstanceSshKey(instance_id=instance_id, ssh_key_id=ssh_key_id))
         await database_session.commit()
         return instance
 

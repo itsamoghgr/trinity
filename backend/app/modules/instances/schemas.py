@@ -47,6 +47,22 @@ class InstanceCreateRequest(BaseModel):
     cpu_cores: Annotated[int, Field(ge=1, le=64)] = 2
     memory_in_gigabytes: Annotated[int, Field(ge=1, le=512)] = 4
     disk_in_gigabytes: Annotated[int, Field(ge=10, le=4000)] = 50
+    # Which of my SSH keys may log in. Left out: all of them.
+    ssh_key_ids: list[uuid.UUID] | None = None
+
+
+class InstanceSshKeysRequest(BaseModel):
+    """Which of the owner's SSH keys may log in to the instance, at least one."""
+
+    ssh_key_ids: Annotated[list[uuid.UUID], Field(min_length=1, max_length=20)]
+
+
+class InstanceSshKeyResponse(BaseModel):
+    """One of the owner's keys that may log in. The public key itself is not repeated here."""
+
+    id: uuid.UUID
+    name: str
+    fingerprint: str
 
 
 class InstanceShareRequest(BaseModel):
@@ -71,6 +87,8 @@ class InstanceResponse(BaseModel):
     is_shared_with_me: bool
     # How many people the owner shared it with.
     shared_with_count: int
+    # The owner's SSH keys that may log in (people it is shared with use all of their own keys).
+    ssh_keys: list[InstanceSshKeyResponse] = []
     node_name: str | None
     image_name: str
     cpu_cores: int

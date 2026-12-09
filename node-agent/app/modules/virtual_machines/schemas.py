@@ -39,10 +39,11 @@ class VirtualMachineSpecification(BaseModel):
 
 
 class SshKeysReplacement(BaseModel):
-    """The full list of keys that may log in to a running VM: the owner's and those of people it is shared with."""
+    """The full list of keys that may log in to a running VM: the ones the owner chose and those of people
+    it is shared with. It may be empty (the owner deleted the only key it had): then nobody can log in."""
 
     username: LinuxUsername
-    ssh_public_keys: Annotated[list[str], Field(min_length=1)]
+    ssh_public_keys: list[str]
 
 
 class VirtualMachineDetails(BaseModel):

@@ -63,6 +63,11 @@ class SshKeyService:
             raise NotFoundError("SSH key not found.")
         await self.ssh_key_repository.delete_key(ssh_key)
 
+    async def list_keys_by_ids(self, key_ids: list[uuid.UUID]) -> list[SshKeyResponse]:
+        """The keys with these ids that still exist, oldest first."""
+        ssh_keys = await self.ssh_key_repository.list_keys_by_ids(key_ids)
+        return [SshKeyResponse.model_validate(ssh_key) for ssh_key in ssh_keys]
+
     async def get_public_keys_of_user(self, user_id: uuid.UUID) -> list[str]:
         """The lines to put in a new VM's authorized_keys file."""
         ssh_keys = await self.ssh_key_repository.list_keys_of_user(user_id)
