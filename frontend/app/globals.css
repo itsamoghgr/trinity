@@ -124,6 +124,12 @@
   body {
     @apply bg-background text-foreground;
     }
+  /* No elastic bounce at the top and bottom of the page (Safari and macOS trackpads): it dragged the
+     sidebar along with the page, which looks like the sidebar moving. */
+  html,
+  body {
+    overscroll-behavior: none;
+    }
   html {
     @apply font-sans;
     }

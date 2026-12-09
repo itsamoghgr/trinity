@@ -9,7 +9,8 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
       <SidebarProvider>
         <AppSidebar />
         <SidebarInset>
-          <header className="flex h-14 shrink-0 items-center gap-2 border-b px-4">
+          {/* Stays at the top while the page scrolls, so the breadcrumb and sidebar button are always there. */}
+          <header className="sticky top-0 z-10 flex h-14 shrink-0 items-center gap-2 border-b bg-background/95 px-4 backdrop-blur supports-[backdrop-filter]:bg-background/80">
             <SidebarTrigger />
             <PageBreadcrumb />
           </header>
