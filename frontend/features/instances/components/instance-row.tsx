@@ -4,7 +4,6 @@ import { useState } from "react"
 import { CircleAlertIcon, EllipsisIcon, LogOutIcon, PlayIcon, Share2Icon, SquareIcon, Trash2Icon, UsersIcon } from "lucide-react"
 import { toast } from "sonner"
 
-import { CopyButton } from "@/components/shared/copy-button"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -18,6 +17,7 @@ import { useHasPermission, useMyProfile } from "@/features/profile/profile-hooks
 
 import { useStartInstance, useStopInstance, useUnshareInstance } from "../instance-hooks"
 import type { Instance } from "../instance-types"
+import { ConnectInstanceDialog } from "./connect-instance-dialog"
 import { DeleteInstanceDialog } from "./delete-instance-dialog"
 import { describeCreationStep, InstanceProgress } from "./instance-progress"
 import { InstanceStatusBadge } from "./instance-status-badge"
@@ -98,7 +98,11 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
     <>
       <TableRow className={showsFailure ? "border-b-0" : undefined}>
         <TableCell className="pl-4">
-          <span className="font-mono font-medium">{instance.name}</span>
+          <span className="font-mono font-medium break-all">{instance.name}</span>
+          {/* The Size column is hidden on small screens, so the size shows under the name there. */}
+          <span className="block text-xs text-muted-foreground tabular-nums md:hidden">
+            {instance.cpu_cores} CPU · {instance.memory_in_gigabytes} GB
+          </span>
           {instance.is_shared_with_me ? (
             <span className="block text-xs text-muted-foreground">Shared by {instance.owner_full_name}</span>
           ) : instance.shared_with_count > 0 ? (
@@ -126,12 +130,7 @@ export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
         </TableCell>
         <TableCell>
           {instance.status === "running" && instance.ssh_command ? (
-            <div className="flex w-fit max-w-[26rem] items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
-              <code className="min-w-0 truncate font-mono text-xs" title={instance.ssh_command}>
-                {instance.ssh_command}
-              </code>
-              <CopyButton text={instance.ssh_command} label="ssh command" />
-            </div>
+            <ConnectInstanceDialog instance={instance} />
           ) : (
             <span className="text-muted-foreground">—</span>
           )}

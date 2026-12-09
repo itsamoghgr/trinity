@@ -669,10 +669,12 @@ class InstanceService:
         shared_with_count: int,
     ) -> InstanceResponse:
         ip_address = str(instance.ip_address) if instance.ip_address is not None else None
-        ssh_command = None
+        ssh_command = ssh_username = ssh_jump_host = None
         if instance.status == InstanceStatus.RUNNING and ip_address and node is not None:
             # Through the Mac (jump host) until we know whether VMs get their own address on the network.
-            ssh_command = f"ssh -J {self.ssh_jump_username}@{node.public_address} {image.default_username}@{ip_address}"
+            ssh_username = image.default_username
+            ssh_jump_host = f"{self.ssh_jump_username}@{node.public_address}"
+            ssh_command = f"ssh -J {ssh_jump_host} {ssh_username}@{ip_address}"
         return InstanceResponse(
             id=instance.id,
             name=instance.name,
@@ -688,6 +690,8 @@ class InstanceService:
             status=InstanceStatus(instance.status),
             ip_address=ip_address,
             ssh_command=ssh_command,
+            ssh_username=ssh_username,
+            ssh_jump_host=ssh_jump_host,
             failure_message=instance.failure_message,
             creation_step=instance.creation_step,
             download_percent=instance.download_percent,

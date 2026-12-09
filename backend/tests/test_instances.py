@@ -236,6 +236,17 @@ async def test_an_expired_instance_cannot_be_started_again(client, employee, mak
     assert "expired" in response.json()["detail"]
 
 
+async def test_running_instance_shows_the_ssh_command_parts(client, employee, make_node, make_instance):
+    node = await make_node()
+    await make_instance(employee, node, status="running")
+
+    listed = await client.get(INSTANCES_URL, headers=authorization_headers(employee))
+
+    instance = listed.json()[0]
+    assert instance["ssh_jump_host"] == "trinity-jump@mac-studio-1.test"
+    assert instance["ssh_command"] == f"ssh -J {instance['ssh_jump_host']} {instance['ssh_username']}@{instance['ip_address']}"
+
+
 async def test_running_instance_shows_the_ssh_command(client, employee, make_node, make_instance):
     instance = await make_instance(employee, await make_node())
 

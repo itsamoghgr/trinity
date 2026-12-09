@@ -13,7 +13,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
             <SidebarTrigger />
             <PageBreadcrumb />
           </header>
-          <main className="flex w-full flex-1 flex-col gap-6 p-6 lg:p-8">{children}</main>
+          <main className="flex w-full min-w-0 flex-1 flex-col gap-6 p-4 sm:p-6 lg:p-8">{children}</main>
         </SidebarInset>
       </SidebarProvider>
     </RequireLogin>

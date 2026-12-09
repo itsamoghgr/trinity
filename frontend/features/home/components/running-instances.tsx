@@ -3,10 +3,10 @@
 import Link from "next/link"
 import { ArrowRightIcon } from "lucide-react"
 
-import { CopyButton } from "@/components/shared/copy-button"
 import { Button } from "@/components/ui/button"
 import { Card, CardAction, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
 import { Skeleton } from "@/components/ui/skeleton"
+import { ConnectInstanceDialog } from "@/features/instances/components/connect-instance-dialog"
 import { useMyInstances } from "@/features/instances/instance-hooks"
 
 /** Running instances with their ssh command, ready to copy. */
@@ -25,7 +25,7 @@ export function RunningInstances() {
         <CardDescription>
           {runningInstances.length === 0
             ? "None of your instances is running."
-            : "Copy a command into your terminal to connect."}
+            : "Connect shows the ssh command, a short name for it, and how to copy files."}
         </CardDescription>
         <CardAction>
           <Button asChild variant="ghost" size="sm">
@@ -37,18 +37,17 @@ export function RunningInstances() {
       </CardHeader>
       {runningInstances.length > 0 ? (
         <CardContent>
-          <ul className="flex flex-col gap-2">
+          <ul className="flex flex-col divide-y">
             {runningInstances.map((instance) => (
-              <li key={instance.id} className="flex flex-col gap-1">
-                <span className="font-mono text-sm font-medium">{instance.name}</span>
-                {instance.ssh_command ? (
-                  <div className="flex items-center gap-2 rounded-lg bg-muted/60 py-1 pr-1 pl-3">
-                    <code className="min-w-0 flex-1 truncate font-mono text-xs" title={instance.ssh_command}>
-                      {instance.ssh_command}
-                    </code>
-                    <CopyButton text={instance.ssh_command} label="ssh command" />
-                  </div>
-                ) : null}
+              <li key={instance.id} className="flex items-center gap-3 py-2 first:pt-0 last:pb-0">
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="font-mono text-sm font-medium break-all">{instance.name}</span>
+                  <span className="text-xs text-muted-foreground tabular-nums">
+                    {instance.cpu_cores} CPU · {instance.memory_in_gigabytes} GB
+                    {instance.node_name ? ` · on ${instance.node_name}` : ""}
+                  </span>
+                </div>
+                <ConnectInstanceDialog instance={instance} />
               </li>
             ))}
           </ul>

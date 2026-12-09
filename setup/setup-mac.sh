@@ -391,20 +391,22 @@ set_up_node() {
         node_id="$(sed -n 's/^NODE_ID=//p' "$node_agent_folder/.env")"
         agent_token="$(sed -n 's/^AGENT_TOKEN=//p' "$node_agent_folder/.env")"
     fi
-    # Running the script again (for example to install a newer version) keeps the Mac it already is.
-    if [ -n "$saved_backend_url" ] && { [ -z "$backend_url" ] || [ "$backend_url" = "$saved_backend_url" ]; } \
-            && backend_accepts_node "$saved_backend_url" "$node_id" "$agent_token"; then
-        backend_url="$saved_backend_url"
+    if [ -z "$backend_url" ]; then
+        # Mac #1 saved trinity-core's newest address; other Macs suggest the address they used before.
+        local suggested_backend_url="$saved_backend_url"
+        [ -f "$core_address_file" ] && suggested_backend_url="$(cat "$core_address_file")"
+        note "The portal address and join code are in the portal: Admin › Macs › Add Mac."
+        backend_url="$(ask "Portal address, for example http://192.168.1.50" "$suggested_backend_url")"
+        backend_url="${backend_url%/}"
+    fi
+
+    # Running the script again keeps the Mac it already is: to install a newer version, or after
+    # trinity-core got a new address (the saved id and token still work at the new address).
+    if [ -n "$node_id" ] && backend_accepts_node "$backend_url" "$node_id" "$agent_token"; then
         note "This Mac is already in Trinity (id $node_id); keeping it."
+        [ "$backend_url" = "$saved_backend_url" ] || note "Its portal address changes from $saved_backend_url to $backend_url."
     else
-        if [ -z "$backend_url" ]; then
-            local suggested_backend_url=""
-            [ -f "$core_address_file" ] && suggested_backend_url="$(cat "$core_address_file")"
-            note "The portal address and join code are in the portal: Admin › Macs › Add Mac."
-            backend_url="$(ask "Portal address, for example http://192.168.1.50" "$suggested_backend_url")"
-            backend_url="${backend_url%/}"
-            join_code="$(ask "Join code (press Enter if an admin added this Mac by hand)")"
-        fi
+        [ -n "$join_code" ] || join_code="$(ask "Join code (press Enter if an admin added this Mac by hand)")"
         join_code="$(printf '%s' "$join_code" | tr -d '[:space:]')"
         if [ -n "$join_code" ]; then
             [[ "$join_code" =~ ^[A-Za-z0-9_-]+$ ]] || fail "That does not look like a join code. Copy it again from Admin › Macs › Add Mac."

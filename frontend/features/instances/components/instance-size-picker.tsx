@@ -84,7 +84,7 @@ export function InstanceSizePicker({
         </Label>
       </RadioGroup>
       {presetName === "custom" ? (
-        <div className="grid grid-cols-3 gap-3">
+        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <NumberField id="custom-cpu" label="CPU cores" value={size.cpu_cores} minimum={1} onChange={(value) => changeCustomValue("cpu_cores", value)} />
           <NumberField id="custom-memory" label="Memory (GB)" value={size.memory_in_gigabytes} minimum={1} onChange={(value) => changeCustomValue("memory_in_gigabytes", value)} />
           <NumberField id="custom-disk" label="Disk (GB)" value={size.disk_in_gigabytes} minimum={minimumDiskInGigabytes} onChange={(value) => changeCustomValue("disk_in_gigabytes", value)} />

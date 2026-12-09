@@ -15,15 +15,49 @@ type CopyButtonProps = {
   label: string
 }
 
+/**
+ * The older way of copying, for pages opened over plain http on an IP address (http://172.26.194.50):
+ * browsers only offer navigator.clipboard on https and on localhost. The text is put in a hidden
+ * text box next to the button, so it stays inside an open dialog, which would take the focus back.
+ */
+function copyWithHiddenTextBox(text: string, nextTo: HTMLElement): boolean {
+  const hiddenTextBox = document.createElement("textarea")
+  hiddenTextBox.value = text
+  hiddenTextBox.setAttribute("readonly", "")
+  hiddenTextBox.style.position = "fixed"
+  hiddenTextBox.style.opacity = "0"
+  hiddenTextBox.style.pointerEvents = "none"
+  const container = nextTo.parentElement ?? document.body
+  container.appendChild(hiddenTextBox)
+  hiddenTextBox.select()
+  try {
+    // Deprecated, but the only way without https; every browser still supports it.
+    return document.execCommand("copy")
+  } finally {
+    container.removeChild(hiddenTextBox)
+    nextTo.focus()
+  }
+}
+
 export function CopyButton({ text, label }: CopyButtonProps) {
   const [wasCopied, setWasCopied] = useState(false)
 
-  async function copyToClipboard() {
-    try {
-      await navigator.clipboard.writeText(text)
+  async function copyToClipboard(event: React.MouseEvent<HTMLButtonElement>) {
+    const button = event.currentTarget
+    let isCopied = false
+    if (window.isSecureContext && navigator.clipboard) {
+      isCopied = await navigator.clipboard.writeText(text).then(
+        () => true,
+        () => false
+      )
+    }
+    if (!isCopied) {
+      isCopied = copyWithHiddenTextBox(text, button)
+    }
+    if (isCopied) {
       setWasCopied(true)
       setTimeout(() => setWasCopied(false), SECONDS_TO_SHOW_COPIED * 1000)
-    } catch {
+    } else {
       toast.error("Could not copy. Select the text and copy it by hand.")
     }
   }
