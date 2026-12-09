@@ -53,14 +53,20 @@ function useCurrentTime(): number {
  * because nobody knows how long the step will take.
  * Shows nothing for an instance that is not changing, so its timer does not run.
  */
-export function InstanceProgress({ instance }: { instance: Instance }) {
+export function InstanceProgress({ instance, isFullWidth = false }: InstanceProgressProps) {
   if (!CHANGING_STATUSES.includes(instance.status)) {
     return null
   }
-  return <ChangingInstanceProgress instance={instance} />
+  return <ChangingInstanceProgress instance={instance} isFullWidth={isFullWidth} />
 }
 
-function ChangingInstanceProgress({ instance }: { instance: Instance }) {
+type InstanceProgressProps = {
+  instance: Instance
+  /** Fills the space it is given (the instance's page). Without it, a fixed width that fits a list column. */
+  isFullWidth?: boolean
+}
+
+function ChangingInstanceProgress({ instance, isFullWidth }: Required<InstanceProgressProps>) {
   const currentTime = useCurrentTime()
 
   const isCreating = instance.status === "creating" && instance.creation_step !== null
@@ -77,7 +83,7 @@ function ChangingInstanceProgress({ instance }: { instance: Instance }) {
   }
 
   return (
-    <div className="mt-1.5 flex w-56 flex-col gap-1" aria-live="polite">
+    <div className={`mt-1.5 flex flex-col gap-1 ${isFullWidth ? "w-full" : "w-56"}`} aria-live="polite">
       <div className="flex items-baseline justify-between gap-2 text-xs text-muted-foreground">
         <span className="truncate">
           {stepCount ? <span className="font-medium text-foreground">{stepCount}: </span> : null}

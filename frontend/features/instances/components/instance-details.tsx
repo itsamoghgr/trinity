@@ -149,7 +149,7 @@ function InstanceHeader({ instance }: { instance: Instance }) {
             {instance.disk_in_gigabytes} GB disk
             {instance.is_shared_with_me ? ` · Shared by ${instance.owner_full_name}` : ""}
           </p>
-          <InstanceProgress instance={instance} />
+          <InstanceProgress instance={instance} isFullWidth />
         </div>
         <div className="flex flex-wrap gap-2">
           {canOnlyLeave ? (
