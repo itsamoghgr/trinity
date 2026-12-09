@@ -1,6 +1,7 @@
 "use client"
 
 import { useEffect, useState } from "react"
+import Link from "next/link"
 import { useRouter, useSearchParams } from "next/navigation"
 
 import { Button } from "@/components/ui/button"
@@ -100,9 +101,15 @@ export function LoginForm() {
             <Button type="submit" disabled={signIn.isPending}>
               {signIn.isPending ? "Logging in…" : "Log in"}
             </Button>
-            <p className="text-center text-xs text-muted-foreground">
-              Forgot your password? Ask an admin for a new link.
-            </p>
+            <div className="flex flex-col gap-1 text-center text-xs text-muted-foreground">
+              <p>Forgot your password? Ask an admin for a new link.</p>
+              <p>
+                No account yet?{" "}
+                <Link href="/request-access" className="font-medium text-foreground underline underline-offset-4">
+                  Request access
+                </Link>
+              </p>
+            </div>
           </form>
         )}
       </CardContent>

@@ -24,6 +24,7 @@ const PAGE_TITLES: Record<string, string> = {
   users: "Users",
   nodes: "Macs",
   roles: "Roles",
+  "access-requests": "Access requests",
 }
 
 type Crumb = { title: string; href: string }

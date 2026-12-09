@@ -92,6 +92,10 @@ class UserService:
         role_names = {role.id: role.name for role in await self.role_service.list_roles()}
         return [self._to_response_with_role_name(user, role_names[user.role_id]) for user in users]
 
+    async def has_account(self, email: str) -> bool:
+        """Whether this email already has a Trinity account, in any status."""
+        return await self.user_repository.get_user_by_email(email.strip().lower()) is not None
+
     async def get_user(self, user_id: uuid.UUID) -> UserResponse:
         return await self._to_response(await self._get_user_or_raise(user_id))
 

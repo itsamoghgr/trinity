@@ -4,6 +4,7 @@ import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
   HouseIcon,
+  InboxIcon,
   MonitorIcon,
   ServerIcon,
   SettingsIcon,
@@ -21,15 +22,17 @@ import {
   SidebarGroupLabel,
   SidebarHeader,
   SidebarMenu,
+  SidebarMenuBadge,
   SidebarMenuButton,
   SidebarMenuItem,
   SidebarRail,
 } from "@/components/ui/sidebar"
+import { usePendingAccessRequestCount } from "@/features/access-requests/access-request-hooks"
 import { useMyProfile } from "@/features/profile/profile-hooks"
 import type { PermissionKey } from "@/features/profile/profile-types"
 import { UserMenu } from "@/features/session/components/user-menu"
 
-type NavigationItem = { title: string; href: string; icon: LucideIcon }
+type NavigationItem = { title: string; href: string; icon: LucideIcon; badgeCount?: number }
 type AdminNavigationItem = NavigationItem & { permissionKey: PermissionKey }
 
 const NAVIGATION_ITEMS: NavigationItem[] = [
@@ -40,6 +43,7 @@ const NAVIGATION_ITEMS: NavigationItem[] = [
 
 /** Shown only to people with the permission; the Admin group is hidden when none are left. */
 const ADMIN_NAVIGATION_ITEMS: AdminNavigationItem[] = [
+  { title: "Access requests", href: "/admin/access-requests", icon: InboxIcon, permissionKey: "access_requests.review" },
   { title: "Users", href: "/admin/users", icon: UsersIcon, permissionKey: "users.view" },
   { title: "Roles", href: "/admin/roles", icon: ShieldCheckIcon, permissionKey: "roles.manage" },
   { title: "Macs", href: "/admin/nodes", icon: MonitorIcon, permissionKey: "nodes.view" },
@@ -60,6 +64,7 @@ function NavigationLinks({ items, pathname }: { items: NavigationItem[]; pathnam
               <span>{item.title}</span>
             </Link>
           </SidebarMenuButton>
+          {item.badgeCount ? <SidebarMenuBadge>{item.badgeCount}</SidebarMenuBadge> : null}
         </SidebarMenuItem>
       ))}
     </SidebarMenu>
@@ -69,8 +74,11 @@ function NavigationLinks({ items, pathname }: { items: NavigationItem[]; pathnam
 export function AppSidebar() {
   const pathname = usePathname()
   const { data: myProfile } = useMyProfile()
+  const pendingAccessRequestCount = usePendingAccessRequestCount()
   const allowedAdminItems = ADMIN_NAVIGATION_ITEMS.filter((item) =>
     myProfile?.permission_keys.includes(item.permissionKey)
+  ).map((item) =>
+    item.href === "/admin/access-requests" ? { ...item, badgeCount: pendingAccessRequestCount } : item
   )
 
   return (
