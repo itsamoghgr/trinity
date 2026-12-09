@@ -94,13 +94,17 @@ check_this_mac() {
 }
 
 install_tools() {
-    if ! command -v brew >/dev/null; then
+    if command -v brew >/dev/null || [ -x /opt/homebrew/bin/brew ]; then
+        note "Homebrew is already installed."
+    else
         say "Installing Homebrew (it asks for your password)"
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
     fi
     eval "$(/opt/homebrew/bin/brew shellenv)"
 
-    if ! command -v tart >/dev/null; then
+    if command -v tart >/dev/null; then
+        note "Tart is already installed: $(tart --version 2>/dev/null || echo "version unknown")"
+    else
         say "Installing Tart"
         # Tart moved from Cirrus Labs to github.com/openai/tart. Homebrew installs only from sources you
         # trust, so the script trusts exactly Tart and its network helper softnet, nothing else from there.
@@ -109,7 +113,9 @@ install_tools() {
         brew trust --formula openai/tools/softnet
         brew install openai/tools/tart
     fi
-    if ! command -v uv >/dev/null; then
+    if command -v uv >/dev/null; then
+        note "uv is already installed: $(uv --version 2>/dev/null || echo "version unknown")"
+    else
         say "Installing uv (runs the node-agent with its own Python)"
         brew install uv
     fi
@@ -159,7 +165,23 @@ EOF
 
 keep_this_mac_awake() {
     step "Keeping this Mac awake and starting it again after a power cut (asks for your password)"
+    # Newer models do not say "MacBook" in hw.model, so a laptop is recognised by its battery.
+    if pmset -g batt | grep -q InternalBattery; then
+        note "This is a laptop (a test setup), so its sleep settings are left as they are."
+        return
+    fi
     sudo pmset -a sleep 0 disksleep 0 autorestart 1
+}
+
+# Downloads the Ubuntu image unless this Mac already has it.
+get_ubuntu_image() {
+    # The plain table, not JSON: the JSON writes the name with escaped slashes (ghcr.io\/...).
+    if tart list --source oci 2>/dev/null | awk 'NR > 1 { print $2 }' | grep -qxF "$ubuntu_image"; then
+        note "The Ubuntu image is already downloaded ($ubuntu_image)."
+    else
+        note "Downloading $ubuntu_image (several GB; Tart shows the progress)."
+        tart pull "$ubuntu_image"
+    fi
 }
 
 # ── core: the trinity-core VM with the central services ──────────────────────
@@ -178,13 +200,22 @@ set_up_core() {
     install_tools
 
     step "Choosing the network"
-    local network_interface
-    note "trinity-core joins the office network directly (bridged), so browsers and the other Macs reach it."
-    network_interface="$(ask "Network interface of this Mac to bridge to" "en0")"
+    local network_interface network_option
+    note "On the Mac Studio: en0 (Ethernet). trinity-core then joins the office network directly (bridged),"
+    note "so browsers and the other Macs reach it."
+    note "Testing on one Mac (a laptop): type nat. Only this Mac can then reach trinity-core."
+    network_interface="$(ask "Network interface to bridge to, or nat" "en0")"
+    if [ "$network_interface" = "nat" ]; then
+        network_option=""
+    else
+        network_option="--net-bridged=$network_interface"
+    fi
 
     step "Getting the $core_virtual_machine_name VM"
-    if ! tart list --format json | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""; then
-        note "Downloading Ubuntu the first time (several GB); Tart shows the progress."
+    if tart list --format json | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""; then
+        note "$core_virtual_machine_name already exists; keeping it and its data."
+    else
+        get_ubuntu_image
         tart clone "$core_virtual_machine_image" "$core_virtual_machine_name"
         tart set "$core_virtual_machine_name" \
             --cpu "$core_virtual_machine_cpu_cores" \
@@ -194,7 +225,7 @@ set_up_core() {
 
     step "Starting $core_virtual_machine_name, and again at every login"
     install_launch_agent "com.trinity.core-vm" "$trinity_home" "$log_folder/core-vm.log" \
-        "$(command -v tart)" run "$core_virtual_machine_name" --no-graphics "--net-bridged=$network_interface"
+        "$(command -v tart)" run "$core_virtual_machine_name" --no-graphics ${network_option:+"$network_option"}
 
     step "Waiting for $core_virtual_machine_name to get an address on the office network"
     core_ip_address=""
@@ -220,13 +251,20 @@ set_up_core() {
 
     printf 'http://%s\n' "$core_ip_address" > "$core_address_file"
 
-    local mac_ip_address
-    mac_ip_address="$(ipconfig getifaddr "$network_interface" || echo "<this Mac's address>")"
+    local mac_ip_address public_address
+    if [ "$network_interface" = "nat" ]; then
+        # Seen from inside trinity-core, this Mac is the first address of Tart's private network.
+        mac_ip_address="${core_ip_address%.*}.1"
+        public_address="localhost"
+    else
+        mac_ip_address="$(ipconfig getifaddr "$network_interface" || echo "<this Mac's address>")"
+        public_address="$mac_ip_address"
+    fi
     say "Done. Next steps:"
     note "1. Open the setup link above and fill in your name, email and password (you become the admin)"
     note "2. Admin › Macs › Register this Mac:"
     note "     agent URL       http://$mac_ip_address:$node_agent_port"
-    note "     public address  $mac_ip_address"
+    note "     public address  $public_address"
     note "     reserve at least 6 cores, 16 GB memory and 130 GB disk: trinity-core uses"
     note "     $core_virtual_machine_cpu_cores cores, $((core_virtual_machine_memory_in_megabytes / 1024)) GB and $core_virtual_machine_disk_in_gigabytes GB of it."
     note "3. Run: setup/setup-mac.sh node"
@@ -259,9 +297,9 @@ set_up_node() {
         *) fail "Could not reach the portal at $backend_url (answer: ${check_status:-none})." ;;
     esac
 
-    step "Downloading the Ubuntu image for instances (several GB the first time; Tart shows the progress)"
+    step "Getting the Ubuntu image for instances"
     note "Done now, so the first person who creates an instance does not wait for it."
-    tart pull "$ubuntu_image"
+    get_ubuntu_image
 
     install_node_agent "$backend_url" "$node_id" "$agent_token"
     set_up_jump_account "$backend_url" "$node_id" "$agent_token"
