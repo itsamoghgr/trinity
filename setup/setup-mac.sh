@@ -6,8 +6,8 @@
 #                              backend and database inside it, prints the setup link where the first
 #                              admin fills in their name, email and password, then does "node" for Mac #1.
 #   setup/setup-mac.sh node    Every other Mac: joins Trinity with the join code (Admin › Macs › Add Mac),
-#                              installs the node-agent (which creates the instances' VMs) and the
-#                              trinity-jump account that ssh passes through.
+#                              installs the node-agent (which creates the instances' VMs) and, when
+#                              instances are private, the trinity-jump account that ssh passes through.
 #
 # Order: setup-mac-server.sh on every Mac first, then core on Mac #1, then node on Mac #2 and #3. Both are safe to run again, for example to install
 # a newer version of Trinity: a Mac that already joined keeps its place.
@@ -95,11 +95,25 @@ check_this_mac() {
     [ "$(id -u)" -ne 0 ] || fail "Run this as your normal user, not with sudo."
 }
 
+# Asks for this user's password once, with a prompt that says whose password it is, and keeps admin
+# rights for the rest of the script, so sudo does not stop to ask again halfway through.
+ask_for_admin_password() {
+    [ -z "${admin_rights_kept:-}" ] || return 0
+    local this_user
+    this_user="$(id -un)"
+    export SUDO_PROMPT="Password for $this_user (your login password on this Mac): "
+    say "Asking for $this_user's password once, for the system settings"
+    sudo -v || fail "$this_user needs to be an admin of this Mac (System Settings › Users & Groups)."
+    # Renews the admin rights every minute until this script ends.
+    ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 60; done ) >/dev/null 2>&1 &
+    admin_rights_kept=1
+}
+
 install_tools() {
     if command -v brew >/dev/null || [ -x /opt/homebrew/bin/brew ]; then
         note "Homebrew is already installed."
     else
-        say "Installing Homebrew (it asks for your password)"
+        say "Installing Homebrew"
         /bin/bash -c "$(curl -fsSL https://raw.githubusercontent.com/Homebrew/install/HEAD/install.sh)"
     fi
     eval "$(/opt/homebrew/bin/brew shellenv)"
@@ -262,6 +276,7 @@ core_can_reach_internet() {
 }
 
 set_up_core() {
+    ask_for_admin_password
     total_steps=8
     step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
@@ -454,6 +469,7 @@ choose_instance_network() {
 # Arguments, only when "core" continues here on Mac #1: the portal address and the join code.
 set_up_node() {
     local backend_url="${1:-}" join_code="${2:-}"
+    ask_for_admin_password
     step_number=0
     total_steps=7
     step "Installing the tools (Homebrew, Tart, uv)"
@@ -502,7 +518,12 @@ set_up_node() {
     local instance_network_interface=""
     choose_instance_network
     install_node_agent "$backend_url" "$node_id" "$agent_token" "$instance_network_interface"
-    set_up_jump_account "$backend_url" "$node_id" "$agent_token"
+    # Bridged instances have their own address, so ssh reaches them directly, without the jump account.
+    if [ -n "$instance_network_interface" ]; then
+        remove_jump_account
+    else
+        set_up_jump_account "$backend_url" "$node_id" "$agent_token"
+    fi
     check_server_settings
 
     say "Done. Within a minute this Mac shows as online in Admin › Macs."
@@ -521,7 +542,7 @@ allow_node_agent_through_firewall() {
     fi
     # The real program behind the venv's python link: the firewall decides per program file.
     python_program="$("$node_agent_folder/.venv/bin/python" -c 'import os, sys; print(os.path.realpath(sys.executable))')"
-    say "Letting the node-agent through the macOS firewall (asks for your password)"
+    say "Letting the node-agent through the macOS firewall"
     sudo "$firewall" --add "$python_program" >/dev/null
     sudo "$firewall" --unblockapp "$python_program" >/dev/null
     if "$firewall" --getblockall | grep -q "enabled"; then
@@ -568,7 +589,7 @@ EOF
 set_up_jump_account() {
     local backend_url="$1" node_id="$2" agent_token="$3"
 
-    step "Setting up the $jump_username account that ssh passes through (asks for your password)"
+    step "Setting up the $jump_username account that ssh passes through"
     note "It cannot log in or run anything: it only forwards each person to port 22 of their own running VMs."
     note "Its keys come live from the portal, so new keys work at once and disabled people are locked out."
 
@@ -640,6 +661,33 @@ EOF
         sudo systemsetup -setremotelogin on 2>/dev/null \
             || warn "Turn on Remote Login by hand: System Settings › General › Sharing › Remote Login."
     fi
+}
+
+# On a Mac with bridged instances: removes the jump account and its ssh settings if an earlier run set
+# them up (when this Mac's instances were still private), so no unused account stays on the Mac.
+remove_jump_account() {
+    step "Checking for the $jump_username account (not needed: instances have their own address)"
+    if ! id "$jump_username" >/dev/null 2>&1 && [ ! -e "$jump_sshd_settings" ] \
+            && [ ! -e "$jump_keys_command" ] && [ ! -e "$jump_keys_settings" ]; then
+        note "There is no $jump_username account on this Mac."
+        return
+    fi
+    note "Removing the $jump_username account and its ssh settings, left from an earlier setup."
+    # The account goes first, so it never exists without the ssh rules that limit it.
+    if id "$jump_username" >/dev/null 2>&1; then
+        if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
+            sudo dseditgroup -o edit -d "$jump_username" -t user com.apple.access_ssh 2>/dev/null || true
+        fi
+        sudo sysadminctl -deleteUser "$jump_username" >/dev/null 2>&1 || true
+        if id "$jump_username" >/dev/null 2>&1; then
+            warn "Could not remove the $jump_username account, so its ssh settings stay in place.
+    Remove it by hand: System Settings › Users & Groups (it is hidden: sudo sysadminctl -deleteUser $jump_username)."
+            return
+        fi
+    fi
+    sudo rm -f "$jump_sshd_settings" "$jump_keys_command" "$jump_keys_settings"
+    sudo rmdir "$(dirname "$jump_keys_settings")" 2>/dev/null || true
+    note "Removed."
 }
 
 # ── Start ────────────────────────────────────────────────────────────────────

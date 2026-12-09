@@ -74,8 +74,19 @@ check_this_mac() {
         warn "This is a laptop. These settings are meant for the Mac Studios (no sleep, automatic login)."
         ask_yes_or_no "Change them on this laptop anyway?" "no" || exit 0
     fi
-    say "Asking for your password once, for the admin settings"
-    sudo -v
+    ask_for_admin_password
+}
+
+# Asks for this user's password once, with a prompt that says whose password it is, and keeps admin
+# rights for the rest of the script, so sudo does not stop to ask again halfway through.
+ask_for_admin_password() {
+    local this_user
+    this_user="$(id -un)"
+    export SUDO_PROMPT="Password for $this_user (your login password on this Mac): "
+    say "Asking for $this_user's password once, for the system settings"
+    sudo -v || fail "$this_user needs to be an admin of this Mac (System Settings › Users & Groups)."
+    # Renews the admin rights every minute until this script ends.
+    ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 60; done ) >/dev/null 2>&1 &
 }
 
 # ── Settings ─────────────────────────────────────────────────────────────────
