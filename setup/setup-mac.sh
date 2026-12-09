@@ -3,7 +3,8 @@
 # stays logged in on it (not root; it asks for your password when it needs admin rights).
 #
 #   setup/setup-mac.sh core    Mac #1 only, once: creates the trinity-core Linux VM and starts
-#                              the portal, backend and database inside it, then the first admin.
+#                              the portal, backend and database inside it, then prints the
+#                              setup link where the first admin fills in their name, email and password.
 #   setup/setup-mac.sh node    Every Mac, Mac #1 included: installs the node-agent (which creates
 #                              the instances' VMs) and the trinity-jump account that ssh passes through.
 #
@@ -174,10 +175,8 @@ set_up_core() {
     step "Installing the tools (Homebrew, Tart, uv)"
     install_tools
 
-    step "About the first admin (the person who approves everyone else)"
-    local network_interface admin_email admin_name
-    admin_email="$(ask "Their email")"
-    admin_name="$(ask "Their full name")"
+    step "Choosing the network"
+    local network_interface
     note "trinity-core joins the office network directly (bridged), so browsers and the other Macs reach it."
     network_interface="$(ask "Network interface of this Mac to bridge to" "en0")"
 
@@ -215,14 +214,14 @@ set_up_core() {
 
     step "Installing the services inside the VM (it shows its own steps)"
     tart exec "$core_virtual_machine_name" sudo bash /opt/trinity/setup/setup-core-services.sh \
-        --site-url "http://$core_ip_address" --admin-email "$admin_email" --admin-name "$admin_name"
+        --site-url "http://$core_ip_address"
 
     printf 'http://%s\n' "$core_ip_address" > "$core_address_file"
 
     local mac_ip_address
     mac_ip_address="$(ipconfig getifaddr "$network_interface" || echo "<this Mac's address>")"
     say "Done. Next steps:"
-    note "1. Open the invite link above, set a password and log in at http://$core_ip_address"
+    note "1. Open the setup link above and fill in your name, email and password (you become the admin)"
     note "2. Admin › Macs › Register this Mac:"
     note "     agent URL       http://$mac_ip_address:$node_agent_port"
     note "     public address  $mac_ip_address"

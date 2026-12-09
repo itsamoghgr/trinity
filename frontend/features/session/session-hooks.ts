@@ -1,23 +1,40 @@
 "use client"
 
 import { createContext, useContext } from "react"
-import { useMutation, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useRouter } from "next/navigation"
 
 import {
+  createFirstAdmin,
+  fetchFirstAdminStatus,
   needsSecondFactor,
   setNewPassword,
   signInWithPassword,
   signOut,
   verifySecondFactor,
 } from "./session-api"
-import type { SessionState } from "./session-types"
+import type { FirstAdminRequest, SessionState } from "./session-types"
 
 export const SessionContext = createContext<SessionState>({ status: "loading", email: null })
 
 /** Who is logged in right now (filled in by SessionProvider). */
 export function useSession(): SessionState {
   return useContext(SessionContext)
+}
+
+const firstAdminStatusQueryKey = ["first-admin-status"] as const
+
+/** Whether Trinity still needs its first admin. Works without logging in. */
+export function useFirstAdminStatus() {
+  return useQuery({ queryKey: firstAdminStatusQueryKey, queryFn: fetchFirstAdminStatus })
+}
+
+export function useCreateFirstAdmin() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (request: FirstAdminRequest) => createFirstAdmin(request),
+    onSuccess: () => queryClient.invalidateQueries({ queryKey: firstAdminStatusQueryKey }),
+  })
 }
 
 export function useSignIn() {

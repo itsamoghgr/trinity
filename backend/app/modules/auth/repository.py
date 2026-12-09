@@ -27,6 +27,12 @@ class AuthRepository:
             json={"type": link_type, "email": email, "redirect_to": redirect_to},
         )
 
+    async def create_user(self, email: str, password: str) -> dict[str, Any]:
+        """Creates a confirmed account with this password, without sending any email."""
+        return await self._send(
+            "POST", "/admin/users", json={"email": email, "password": password, "email_confirm": True}
+        )
+
     async def update_user(self, user_id: uuid.UUID, attributes: dict[str, Any]) -> dict[str, Any]:
         return await self._send("PUT", f"/admin/users/{user_id}", json=attributes)
 

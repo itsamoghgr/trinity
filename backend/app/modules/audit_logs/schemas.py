@@ -33,6 +33,8 @@ class AuditAction(StrEnum):
     """Every action that is recorded. The part before the dot is the target type."""
 
     USER_INVITED = "user.invited"
+    # The first admin, created on the setup page; the actor is that person.
+    USER_FIRST_ADMIN_CREATED = "user.first_admin_created"
     USER_ROLE_CHANGED = "user.role_changed"
     USER_DISABLED = "user.disabled"
     USER_ENABLED = "user.enabled"

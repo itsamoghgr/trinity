@@ -5,7 +5,7 @@ from sqlalchemy import select
 
 from app.core.errors import ConflictError
 from app.modules.audit_logs.models import AuditLogEntry
-from tests.conftest import authorization_headers
+from tests.conftest import TEST_FIRST_ADMIN_SETUP_CODE, authorization_headers
 
 USERS_URL = "/api/users"
 
@@ -240,3 +240,69 @@ async def test_a_person_cannot_grant_what_they_do_not_have(client, employee, mak
     )
 
     assert response.status_code == 403
+
+
+# ── First admin, from the setup page ─────────────────────────────────────────
+
+
+def first_admin_form(setup_code: str = TEST_FIRST_ADMIN_SETUP_CODE) -> dict:
+    return {
+        "setup_code": setup_code,
+        "full_name": "Amogh Admin",
+        "email": "First.Admin@Trinity.test",
+        "password": "a-long-enough-password",
+    }
+
+
+async def test_fresh_trinity_needs_a_first_admin(client):
+    response = await client.get(f"{USERS_URL}/first-admin")
+
+    assert response.json() == {"is_needed": True}
+
+
+async def test_first_admin_is_created_active_with_their_password(client, fake_auth_repository):
+    response = await client.post(f"{USERS_URL}/first-admin", json=first_admin_form())
+
+    assert response.status_code == 201
+    first_admin = response.json()
+    assert first_admin["email"] == "first.admin@trinity.test"
+    assert first_admin["full_name"] == "Amogh Admin"
+    assert first_admin["role_name"] == "admin"
+    assert first_admin["status"] == "active"
+    assert fake_auth_repository.passwords_by_email["first.admin@trinity.test"] == "a-long-enough-password"
+    status_after = await client.get(f"{USERS_URL}/first-admin")
+    assert status_after.json() == {"is_needed": False}
+
+
+async def test_first_admin_needs_the_setup_code(client):
+    response = await client.post(f"{USERS_URL}/first-admin", json=first_admin_form("a-guessed-code"))
+
+    assert response.status_code == 403
+    assert (await client.get(f"{USERS_URL}/first-admin")).json() == {"is_needed": True}
+
+
+async def test_setup_page_stops_working_once_an_admin_exists(client, admin):
+    response = await client.post(f"{USERS_URL}/first-admin", json=first_admin_form())
+
+    assert response.status_code == 409
+    assert "already has an admin" in response.json()["detail"]
+
+
+async def test_first_admin_password_must_be_long_enough(client):
+    form = first_admin_form() | {"password": "short"}
+
+    response = await client.post(f"{USERS_URL}/first-admin", json=form)
+
+    assert response.status_code == 422
+
+
+async def test_first_admin_is_in_the_audit_log(client, database_session):
+    created = await client.post(f"{USERS_URL}/first-admin", json=first_admin_form())
+
+    entries = await database_session.scalars(
+        select(AuditLogEntry).where(AuditLogEntry.action == "user.first_admin_created")
+    )
+    entry = entries.one()
+    assert entry.actor_user_id is not None
+    assert str(entry.actor_user_id) == created.json()["id"]
+    assert entry.actor_email == "first.admin@trinity.test"

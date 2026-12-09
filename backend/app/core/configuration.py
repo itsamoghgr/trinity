@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     supabase_service_role_key: str
     site_url: str
 
+    # The code in the first-admin setup link (/setup?code=...), created by setup-core-services.sh.
+    # Empty turns the setup page off. It also stops working by itself once an admin exists.
+    first_admin_setup_code: str = ""
+
     # The restricted account on each Mac that ssh passes through to reach a VM (ssh -J).
     ssh_jump_username: str = "trinity-jump"
 

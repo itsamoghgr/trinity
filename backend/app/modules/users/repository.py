@@ -2,7 +2,7 @@
 
 import uuid
 
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -35,6 +35,10 @@ class UserRepository:
             .select_from(User)
             .where(User.role_id == role_id, User.status != UserStatus.DISABLED.value)
         )
+
+    async def lock_first_admin_creation(self) -> None:
+        """Until the transaction ends, nobody else can create the first admin at the same moment."""
+        await self.database_session.execute(text("SELECT pg_advisory_xact_lock(hashtext('trinity.first_admin'))"))
 
     async def add_user(self, user: User) -> User:
         self.database_session.add(user)

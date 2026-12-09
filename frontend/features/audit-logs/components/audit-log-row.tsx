@@ -9,6 +9,7 @@ export const COLUMN_VISIBILITY = {
 
 const ACTION_LABELS: Record<AuditAction, string> = {
   "user.invited": "invited",
+  "user.first_admin_created": "set up Trinity as the first admin:",
   "user.role_changed": "changed the role of",
   "user.disabled": "disabled",
   "user.enabled": "enabled",

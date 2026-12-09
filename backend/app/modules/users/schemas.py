@@ -63,6 +63,22 @@ class UserRoleUpdateRequest(BaseModel):
     role_id: uuid.UUID
 
 
+class FirstAdminStatusResponse(BaseModel):
+    """is_needed: Trinity has no admin yet, so the setup page should be shown."""
+
+    is_needed: bool
+
+
+class FirstAdminCreateRequest(BaseModel):
+    """Sent from the setup page. setup_code comes from the link the install script printed."""
+
+    setup_code: str
+    full_name: FullName
+    email: EmailAddress
+    # Supabase Auth keeps at most 72 bytes of a password.
+    password: Annotated[str, StringConstraints(min_length=8, max_length=72)]
+
+
 class InviteLinkResponse(BaseModel):
     """The admin copies invite_link to the person; it lets them set their password once."""
 

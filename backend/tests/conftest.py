@@ -37,6 +37,7 @@ DEPLOY_ENVIRONMENT_FILE = BACKEND_FOLDER.parent / "deploy" / ".env"
 TEST_DATABASE_NAME = "trinity_test"
 TEST_JWT_SECRET = "a-secret-used-only-by-the-backend-tests-0123456789"
 TEST_SITE_URL = "http://trinity.test"
+TEST_FIRST_ADMIN_SETUP_CODE = "setup-code-used-only-by-the-tests"
 
 
 def find_test_database_url() -> str:
@@ -62,6 +63,7 @@ os.environ["SUPABASE_AUTH_URL"] = "http://supabase-auth-is-faked-in-the-tests"
 os.environ["SUPABASE_JWT_SECRET"] = TEST_JWT_SECRET
 os.environ["SUPABASE_SERVICE_ROLE_KEY"] = "service-role-key-is-not-used-by-the-tests"
 os.environ["SITE_URL"] = TEST_SITE_URL
+os.environ["FIRST_ADMIN_SETUP_CODE"] = TEST_FIRST_ADMIN_SETUP_CODE
 
 import httpx  # noqa: E402
 from sqlalchemy import select  # noqa: E402
@@ -102,6 +104,7 @@ class FakeAuthRepository(AuthRepository):
 
     def __init__(self) -> None:
         self.user_ids_by_email: dict[str, uuid.UUID] = {}
+        self.passwords_by_email: dict[str, str] = {}
         self.updates_by_user_id: dict[uuid.UUID, list[dict[str, Any]]] = {}
         self.deleted_user_ids: list[uuid.UUID] = []
         # People who finished setting up an authenticator app.
@@ -111,6 +114,11 @@ class FakeAuthRepository(AuthRepository):
     async def generate_link(self, link_type: str, email: str, redirect_to: str) -> dict[str, Any]:
         user_id = self.user_ids_by_email.setdefault(email, uuid.uuid4())
         return {"id": str(user_id), "action_link": f"{TEST_SITE_URL}/auth/v1/verify?type={link_type}&email={email}"}
+
+    async def create_user(self, email: str, password: str) -> dict[str, Any]:
+        user_id = self.user_ids_by_email.setdefault(email, uuid.uuid4())
+        self.passwords_by_email[email] = password
+        return {"id": str(user_id), "email": email}
 
     async def update_user(self, user_id: uuid.UUID, attributes: dict[str, Any]) -> dict[str, Any]:
         if self.refuse_bans and "ban_duration" in attributes:

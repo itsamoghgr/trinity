@@ -5,6 +5,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
+from app.core.configuration import Settings, get_settings
 from app.modules.roles.schemas import PermissionKey
 from app.modules.users.dependencies import (
     CurrentUser,
@@ -15,6 +16,8 @@ from app.modules.users.dependencies import (
 from app.modules.users.schemas import (
     AuthenticatedUser,
     EffectivePermissionsResponse,
+    FirstAdminCreateRequest,
+    FirstAdminStatusResponse,
     InviteLinkResponse,
     MyProfileResponse,
     MyProfileUpdateRequest,
@@ -37,6 +40,24 @@ RoleManager = Annotated[AuthenticatedUser, Depends(require_permission(Permission
 PermissionViewer = Annotated[
     AuthenticatedUser, Depends(require_any_permission(PermissionKey.ROLES_MANAGE, PermissionKey.USERS_VIEW))
 ]
+
+
+# ── First admin (setup page). Public: no login exists yet. Before /{user_id}. ──
+
+
+@router.get("/first-admin", response_model=FirstAdminStatusResponse)
+async def get_first_admin_status(user_service: UserServiceDependency):
+    return FirstAdminStatusResponse(is_needed=await user_service.is_first_admin_needed())
+
+
+@router.post("/first-admin", response_model=UserResponse, status_code=status.HTTP_201_CREATED)
+async def create_first_admin(
+    request: FirstAdminCreateRequest,
+    user_service: UserServiceDependency,
+    settings: Annotated[Settings, Depends(get_settings)],
+):
+    """Works once, with the setup code from the install, while Trinity has no admin."""
+    return await user_service.create_first_admin_with_password(request, settings.first_admin_setup_code)
 
 
 # ── Own profile. Declared before /{user_id} so "me" is never read as an id. ───────

@@ -100,6 +100,8 @@ services:
       SUPABASE_JWT_SECRET: ${JWT_SECRET}
       SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
       SITE_URL: ${SITE_URL}
+      # The code in the first-admin setup link. Empty turns the setup page off.
+      FIRST_ADMIN_SETUP_CODE: ${FIRST_ADMIN_SETUP_CODE:-}
 
   celery-worker:
     build:

@@ -1,6 +1,7 @@
+import { callBackend } from "@/lib/api-client"
 import { getSupabaseClient } from "@/lib/supabase-client"
 
-import type { SessionState, SignInResult } from "./session-types"
+import type { FirstAdminRequest, FirstAdminStatus, SessionState, SignInResult } from "./session-types"
 
 /** Supabase Auth's English messages, rewritten in plain words where they are unclear. */
 function toReadableMessage(message: string): string {
@@ -11,6 +12,16 @@ function toReadableMessage(message: string): string {
     return "Your account is disabled. Contact an admin."
   }
   return message
+}
+
+export function fetchFirstAdminStatus(): Promise<FirstAdminStatus> {
+  return callBackend<FirstAdminStatus>("/api/users/first-admin")
+}
+
+/** Creates the first admin with their own password, then logs them in. */
+export async function createFirstAdmin(request: FirstAdminRequest): Promise<void> {
+  await callBackend("/api/users/first-admin", { method: "POST", body: request })
+  await signInWithPassword(request.email.trim().toLowerCase(), request.password)
 }
 
 export async function readCurrentSession(): Promise<SessionState> {

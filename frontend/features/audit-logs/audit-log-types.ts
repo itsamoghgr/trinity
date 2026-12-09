@@ -4,6 +4,7 @@ export type AuditTargetType = "user" | "role" | "node" | "access_request" | "ins
 
 export type AuditAction =
   | "user.invited"
+  | "user.first_admin_created"
   | "user.role_changed"
   | "user.disabled"
   | "user.enabled"

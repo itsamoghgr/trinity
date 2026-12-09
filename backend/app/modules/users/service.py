@@ -4,6 +4,7 @@ Other modules call this service. They never use this module's repository or mode
 Uses RoleService, AuthService and AuditLogService; none of them uses this service, so there is no loop.
 """
 
+import secrets
 import uuid
 from datetime import UTC, datetime
 
@@ -25,6 +26,7 @@ from app.modules.users.repository import UserRepository
 from app.modules.users.schemas import (
     AuthenticatedUser,
     EffectivePermissionsResponse,
+    FirstAdminCreateRequest,
     InviteLinkResponse,
     MyProfileResponse,
     MyProfileUpdateRequest,
@@ -153,6 +155,50 @@ class UserService:
         if await self.user_repository.count_users_with_role(admin_role.id) > 0:
             raise ConflictError("An admin already exists. New admins are invited from the portal.")
         return await self.create_invited_user(email, full_name, admin_role.id, invited_by=None)
+
+    async def is_first_admin_needed(self) -> bool:
+        admin_role = await self.role_service.get_role_by_name(ADMIN_ROLE_NAME)
+        return await self.user_repository.count_users_with_role(admin_role.id) == 0
+
+    async def create_first_admin_with_password(
+        self, request: FirstAdminCreateRequest, expected_setup_code: str
+    ) -> UserResponse:
+        """The setup page: the first admin chooses their name, email and password in one form.
+
+        Needs the one-time code from the install, and works only while there is no admin,
+        so nobody else on the network can make themselves the first admin.
+        """
+        if not expected_setup_code:
+            raise PermissionDeniedError("The setup page is turned off on this Trinity.")
+        if not secrets.compare_digest(request.setup_code.encode(), expected_setup_code.encode()):
+            raise PermissionDeniedError("This setup link is not valid. Use the link the install printed.")
+
+        await self.user_repository.lock_first_admin_creation()
+        if not await self.is_first_admin_needed():
+            raise ConflictError("Trinity already has an admin. Log in instead.")
+        if await self.user_repository.get_user_by_email(request.email) is not None:
+            raise ConflictError(f"A user with the email {request.email} already exists.")
+
+        admin_role = await self.role_service.get_role_by_name(ADMIN_ROLE_NAME)
+        user_id = await self.auth_service.create_account_with_password(request.email, request.password)
+        try:
+            user = await self.user_repository.add_user(
+                User(
+                    id=user_id,
+                    email=request.email,
+                    full_name=request.full_name,
+                    role_id=admin_role.id,
+                    status=UserStatus.ACTIVE.value,
+                )
+            )
+        except Exception:
+            # Keep Supabase Auth and our database in step: no account there without a user here.
+            await self.auth_service.delete_user(user_id)
+            raise
+        await self.audit_log_service.record(
+            user, AuditAction.USER_FIRST_ADMIN_CREATED, user.id, user.email, {"full_name": user.full_name}
+        )
+        return self._to_response_with_role_name(user, admin_role.name)
 
     async def generate_new_invite_link(
         self, user_id: uuid.UUID, acting_user: AuthenticatedUser

@@ -71,6 +71,14 @@ class AuthService:
         """For accounts that already accepted an invite: a link to set a new password."""
         return await self._generate_link("recovery", email)
 
+    async def create_account_with_password(self, email: str, password: str) -> uuid.UUID:
+        """For the first admin, who chooses their password on the setup page instead of through a link."""
+        response = await self.auth_repository.create_user(email, password)
+        user_id = response.get("id")
+        if not user_id:
+            raise ExternalServiceError("Supabase Auth did not return the new account.")
+        return uuid.UUID(user_id)
+
     async def is_missing_second_factor(self, claims: AccessTokenClaims) -> bool:
         """True when the person has 2FA set up but this token only passed the password step.
 
