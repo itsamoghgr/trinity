@@ -5,12 +5,22 @@
     BACKEND_URL   where the backend is, for example http://192.168.1.20
 """
 
+import tomllib
 from functools import lru_cache
 from pathlib import Path
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
-AGENT_VERSION = "0.1.0"
+
+def read_agent_version() -> str:
+    """The Trinity version this node-agent belongs to: the version in its pyproject.toml,
+    which setup/release.sh sets when it makes a version. Sent to the backend with every heartbeat."""
+    pyproject_file = Path(__file__).resolve().parents[2] / "pyproject.toml"
+    with pyproject_file.open("rb") as file:
+        return tomllib.load(file)["project"]["version"]
+
+
+AGENT_VERSION = read_agent_version()
 
 
 class Settings(BaseSettings):

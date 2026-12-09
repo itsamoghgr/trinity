@@ -22,6 +22,7 @@ const PAGE_TITLES: Record<string, string> = {
   "ssh-keys": "SSH keys",
   security: "Security",
   appearance: "Appearance",
+  about: "About",
   users: "Users",
   nodes: "Macs",
   roles: "Roles",

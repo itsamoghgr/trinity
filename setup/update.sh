@@ -2,8 +2,8 @@
 # Updates Trinity on this Mac to a version from GitHub. Run it on every Mac, Mac #1 first, as the user
 # who stays logged in there, from the Trinity folder (a git clone of github.com/itsamoghgr/trinity).
 #
-#   setup/update.sh                 The newest version (the newest tag, for example v2026.12.10)
-#   setup/update.sh v2026.12.09     That version; also the way back to an older one
+#   setup/update.sh                 The newest version (the newest tag, for example v0.2.0)
+#   setup/update.sh v0.1.0          That version; also the way back to an older one
 #   setup/update.sh main            The newest code on main, before it has a version (for testing)
 #   setup/update.sh --list          Shows the versions there are, and the one installed here
 #
@@ -38,8 +38,21 @@ installed_version() {
     fi
 }
 
+# Versions are numbered vMAJOR.MINOR.PATCH (v0.1.0). Before that they were named after the day
+# (v2026.12.09.4): a Mac may still run one of those, and it counts as older than every numbered version.
+is_numbered_version() {
+    [[ "$1" =~ ^v([0-9]+)\.[0-9]+\.[0-9]+$ ]] && [ "${BASH_REMATCH[1]}" -lt 1000 ]
+}
+
+numbered_versions_newest_first() {
+    local tag
+    git_in_trinity tag --list 'v*' --sort=-version:refname | while read -r tag; do
+        if is_numbered_version "$tag"; then echo "$tag"; fi
+    done
+}
+
 newest_version() {
-    git_in_trinity tag --list 'v*' --sort=-version:refname | head -n 1
+    numbered_versions_newest_first | head -n 1
 }
 
 runs_trinity_core() {
@@ -58,7 +71,9 @@ $(git_in_trinity status --short --untracked-files=no)
 
 list_versions() {
     say "Versions (newest first)"
-    git_in_trinity tag --list 'v*' --sort=-version:refname --format='    %(refname:short)  %(creatordate:short)  %(subject)' | head -n 15
+    numbered_versions_newest_first | head -n 15 | while read -r tag; do
+        note "$tag  $(git_in_trinity log -1 --format=%cs "$tag")"
+    done
     note ""
     note "Installed here: $(installed_version)"
 }
@@ -96,8 +111,8 @@ update_to() {
             note "This Mac already runs $target_version. Nothing to do."
             return
         fi
-        # Version tags sort by date, so the older one is the first after sorting.
-        if [[ "$current_version" == v* ]] \
+        # Going back only between numbered versions; a dated one (v2026.12.09.4) is always older.
+        if is_numbered_version "$current_version" && is_numbered_version "$target_version" \
                 && [ "$(printf '%s\n%s\n' "$target_version" "$current_version" | sort -V | head -n 1)" = "$target_version" ]; then
             is_older=true
         fi

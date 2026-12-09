@@ -2,7 +2,7 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { KeyRoundIcon, PaletteIcon, ShieldIcon, UserIcon, type LucideIcon } from "lucide-react"
+import { InfoIcon, KeyRoundIcon, PaletteIcon, ShieldIcon, UserIcon, type LucideIcon } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 
@@ -13,6 +13,7 @@ const SETTINGS_TABS: SettingsTab[] = [
   { title: "SSH keys", href: "/settings/ssh-keys", icon: KeyRoundIcon },
   { title: "Security", href: "/settings/security", icon: ShieldIcon },
   { title: "Appearance", href: "/settings/appearance", icon: PaletteIcon },
+  { title: "About", href: "/settings/about", icon: InfoIcon },
 ]
 
 /** The settings tabs: a column on wide screens, a scrollable row on small ones. */
