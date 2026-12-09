@@ -1,8 +1,8 @@
 /** Shapes from the backend's users module (backend/app/modules/users/schemas.py), for managing other people. */
 
-import type { UserStatus } from "@/features/profile/profile-types"
+import type { PermissionKey, QuotaValues, UserStatus } from "@/features/profile/profile-types"
 
-export type { UserStatus }
+export type { PermissionKey, QuotaValues, UserStatus }
 
 export type User = {
   id: string
@@ -27,4 +27,31 @@ export type UserInviteRequest = {
 export type InviteLink = {
   user: User
   invite_link: string
+}
+
+/** Empty (null) means "use the role's default". */
+export type QuotaOverrideValues = {
+  maximum_instances: number | null
+  maximum_cpu_cores: number | null
+  maximum_memory_in_gigabytes: number | null
+  maximum_disk_in_gigabytes: number | null
+}
+
+export type UserQuota = {
+  effective: QuotaValues
+  role_defaults: QuotaValues
+  overrides: QuotaOverrideValues
+}
+
+export type PermissionOverrideEffect = "grant" | "deny"
+
+export type PermissionOverride = {
+  permission_key: PermissionKey
+  effect: PermissionOverrideEffect
+}
+
+export type EffectivePermissions = {
+  role_permission_keys: PermissionKey[]
+  overrides: PermissionOverride[]
+  effective_permission_keys: PermissionKey[]
 }

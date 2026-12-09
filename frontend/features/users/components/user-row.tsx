@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { BanIcon, CircleCheckIcon, EllipsisIcon, LinkIcon, UserCogIcon } from "lucide-react"
+import { BanIcon, CircleCheckIcon, EllipsisIcon, LinkIcon, SlidersHorizontalIcon, UserCogIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -20,6 +20,7 @@ import { useDisableUser, useEnableUser, useGenerateNewInviteLink } from "../user
 import type { InviteLink, User } from "../user-types"
 import { ChangeRoleDialog } from "./change-role-dialog"
 import { InviteLinkDialog } from "./invite-link-dialog"
+import { UserDetailsSheet } from "./user-details-sheet"
 import { UserStatusBadge } from "./user-status-badge"
 
 /** Which columns hide on narrow screens. The table header uses the same classes. */
@@ -35,6 +36,7 @@ function formatDate(isoDate: string): string {
 export function UserRow({ user }: { user: User }) {
   const { data: myProfile } = useMyProfile()
   const canManageUsers = useHasPermission("users.manage")
+  const [isDetailsOpen, setIsDetailsOpen] = useState(false)
   const [isChangeRoleOpen, setIsChangeRoleOpen] = useState(false)
   const [isDisableOpen, setIsDisableOpen] = useState(false)
   const [newInviteLink, setNewInviteLink] = useState<InviteLink | null>(null)
@@ -85,15 +87,18 @@ export function UserRow({ user }: { user: User }) {
         {formatDate(user.created_at)}
       </TableCell>
       <TableCell className="w-10 pr-4 text-right">
-        {canManageUsers ? (
-          <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${user.full_name}`}>
-                  <EllipsisIcon />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
+        <DropdownMenu>
+          <DropdownMenuTrigger asChild>
+            <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${user.full_name}`}>
+              <EllipsisIcon />
+            </Button>
+          </DropdownMenuTrigger>
+          <DropdownMenuContent align="end">
+            <DropdownMenuItem onClick={() => setIsDetailsOpen(true)}>
+              <SlidersHorizontalIcon /> Limits and permissions
+            </DropdownMenuItem>
+            {canManageUsers ? (
+              <>
                 <DropdownMenuItem disabled={isDisabled} onClick={() => setIsChangeRoleOpen(true)}>
                   <UserCogIcon /> Change role
                 </DropdownMenuItem>
@@ -110,8 +115,13 @@ export function UserRow({ user }: { user: User }) {
                     <BanIcon /> Disable
                   </DropdownMenuItem>
                 )}
-              </DropdownMenuContent>
-            </DropdownMenu>
+              </>
+            ) : null}
+          </DropdownMenuContent>
+        </DropdownMenu>
+        <UserDetailsSheet user={user} open={isDetailsOpen} onOpenChange={setIsDetailsOpen} />
+        {canManageUsers ? (
+          <>
             <ChangeRoleDialog user={user} open={isChangeRoleOpen} onOpenChange={setIsChangeRoleOpen} />
             <ConfirmDialog
               open={isDisableOpen}
