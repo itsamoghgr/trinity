@@ -120,7 +120,6 @@ class InstanceResponse(BaseModel):
     ssh_command: str | None
     # The parts of ssh_command, for the portal's ~/.ssh/config entry and scp examples. Only while running.
     ssh_username: str | None = None
-    ssh_jump_host: str | None = None  # for example trinity-jump@172.26.194.40; empty when reached directly
     failure_message: str | None
     # While creating: the current step and the download percentage (empty when unknown).
     creation_step: VirtualMachineCreationStep | None

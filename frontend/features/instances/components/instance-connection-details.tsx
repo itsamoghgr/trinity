@@ -13,15 +13,20 @@ function shortNameOf(instance: Instance): string {
   return `trinity-${instance.name}`
 }
 
-/** One sentence on which keys log in and how the connection gets there. */
+/** "mac-studio-1", or a description when the Mac was removed. */
+function macNameOf(instance: Instance): string {
+  return instance.node_name ?? "the Mac it runs on"
+}
+
+/** One sentence on which keys log in and from where. */
 export function describeHowInstanceIsReached(instance: Instance): string {
   const keys = instance.is_shared_with_me
     ? "Uses your own SSH keys from Settings › SSH keys."
     : "Uses the SSH keys chosen for this instance."
-  if (instance.ssh_jump_host === null) {
-    return `${keys} It has its own address on the network${instance.ip_address ? `: ${instance.ip_address}` : ""}.`
+  if (instance.instance_network === "bridged") {
+    return `${keys} It has its own address on the office network${instance.ip_address ? `: ${instance.ip_address}` : ""}.`
   }
-  return `${keys} The connection passes through the Mac it runs on${instance.node_name ? ` (${instance.node_name})` : ""}.`
+  return `${keys} It is on a private network inside ${macNameOf(instance)}, so you can connect only from ${macNameOf(instance)} itself.`
 }
 
 type CommandBlockProps = {
@@ -45,27 +50,22 @@ function CommandBlock({ label, text }: CommandBlockProps) {
 
 /**
  * How to reach a running instance: the ssh command, a short name for ~/.ssh/config, copying files
- * and opening a web app. On a bridged Mac the instance has its own address and everything goes
- * straight to it; on a private Mac it goes through the Mac's trinity-jump account (ssh -J).
+ * and opening a web app. On a bridged Mac the instance has its own address on the office network, so
+ * this works from any computer there. On a private Mac it works only on that Mac itself: other computers
+ * cannot reach the Mac's private network, and the page says so instead of showing something that fails.
  * Shown in the Connect dialog and on the instance's page. Shows nothing unless the instance is running.
  */
 export function InstanceConnectionDetails({ instance }: { instance: Instance }) {
-  const { ssh_command: sshCommand, ssh_username: sshUsername, ssh_jump_host: sshJumpHost, ip_address: ipAddress } =
-    instance
+  const { ssh_command: sshCommand, ssh_username: sshUsername, ip_address: ipAddress } = instance
   if (!sshCommand || !sshUsername || !ipAddress) {
     return null
   }
-  const isReachedDirectly = sshJumpHost === null
+  const isBridged = instance.instance_network === "bridged"
+  const macName = macNameOf(instance)
+  // Where the commands are run: any computer on the office network, or only the Mac itself.
+  const whereToRun = isBridged ? "your computer" : `${macName} itself`
   const shortName = shortNameOf(instance)
-  const sshConfigEntry = [
-    `Host ${shortName}`,
-    `    HostName ${ipAddress}`,
-    `    User ${sshUsername}`,
-    ...(isReachedDirectly ? [] : [`    ProxyJump ${sshJumpHost}`]),
-  ].join("\n")
-  // scp and rsync need the jump host spelled out unless the ~/.ssh/config entry is used.
-  const scpJumpOption = isReachedDirectly ? "" : `-J ${sshJumpHost} `
-  const rsyncSshOption = isReachedDirectly ? "" : `-e "ssh -J ${sshJumpHost}" `
+  const sshConfigEntry = [`Host ${shortName}`, `    HostName ${ipAddress}`, `    User ${sshUsername}`].join("\n")
   const target = `${sshUsername}@${ipAddress}`
 
   return (
@@ -78,20 +78,17 @@ export function InstanceConnectionDetails({ instance }: { instance: Instance }) 
       </TabsList>
 
       <TabsContent value="command" className="flex flex-col gap-4">
-        <CommandBlock label="ssh command" text={sshCommand} />
-        <p className="text-xs text-muted-foreground">Paste it into a terminal on your computer.</p>
-        {/* The Mac itself reaches its own private network, so sitting at it no jump is needed. */}
-        {isReachedDirectly ? null : (
-          <CommandBlock
-            label={`On ${instance.node_name ?? "the Mac it runs on"} itself`}
-            text={`ssh ${target}`}
-          />
-        )}
+        <CommandBlock label={isBridged ? "ssh command" : `ssh command, only from ${macName} itself`} text={sshCommand} />
+        <p className="text-xs text-muted-foreground">
+          {isBridged
+            ? "Paste it into a terminal on your computer."
+            : `Paste it into a terminal on ${macName}. This instance is on a private network inside ${macName}: other computers cannot connect to it.`}
+        </p>
       </TabsContent>
 
       <TabsContent value="short-name" className="flex flex-col gap-4">
         <p className="text-sm text-muted-foreground">
-          Add this once to <code className="font-mono text-xs">~/.ssh/config</code> on your computer. Then{" "}
+          Add this once to <code className="font-mono text-xs">~/.ssh/config</code> on {whereToRun}. Then{" "}
           <code className="font-mono text-xs">ssh {shortName}</code> is enough, and VS Code&apos;s Remote-SSH
           lists the instance by that name.
         </p>
@@ -103,12 +100,12 @@ export function InstanceConnectionDetails({ instance }: { instance: Instance }) 
       </TabsContent>
 
       <TabsContent value="files" className="flex flex-col gap-4">
-        <CommandBlock label="copy a file to the instance" text={`scp ${scpJumpOption}./file.txt ${target}:~/`} />
-        <CommandBlock label="copy a file from the instance" text={`scp ${scpJumpOption}${target}:~/file.txt .`} />
-        <CommandBlock
-          label="copy a whole folder (only what changed)"
-          text={`rsync -av ${rsyncSshOption}./my-folder/ ${target}:~/my-folder/`}
-        />
+        {isBridged ? null : (
+          <p className="text-sm text-muted-foreground">Run these on {macName} itself.</p>
+        )}
+        <CommandBlock label="copy a file to the instance" text={`scp ./file.txt ${target}:~/`} />
+        <CommandBlock label="copy a file from the instance" text={`scp ${target}:~/file.txt .`} />
+        <CommandBlock label="copy a whole folder (only what changed)" text={`rsync -av ./my-folder/ ${target}:~/my-folder/`} />
         <p className="text-xs text-muted-foreground">
           With the short name in your ~/.ssh/config, this is simply{" "}
           <code className="font-mono">scp ./file.txt {shortName}:~/</code>
@@ -116,7 +113,7 @@ export function InstanceConnectionDetails({ instance }: { instance: Instance }) 
       </TabsContent>
 
       <TabsContent value="web-apps" className="flex flex-col gap-4">
-        {isReachedDirectly ? (
+        {isBridged ? (
           <>
             <p className="text-sm text-muted-foreground">
               Anyone on the office network can open an app running in this instance. Its firewall lets in
@@ -131,15 +128,13 @@ export function InstanceConnectionDetails({ instance }: { instance: Instance }) 
         ) : (
           <>
             <p className="text-sm text-muted-foreground">
-              This instance is on its Mac&apos;s private network, so others cannot open its apps. You can
-              reach one from your own computer through ssh: this connects port {EXAMPLE_APP_PORT} on your
-              computer to port {EXAMPLE_APP_PORT} in the instance while it runs.
+              This instance is on a private network inside {macName}, so only {macName} itself can open its
+              apps. Other computers cannot reach them. On {macName}, the app is at:
             </p>
-            <CommandBlock
-              label="forward the app's port"
-              text={`ssh -N -L ${EXAMPLE_APP_PORT}:localhost:${EXAMPLE_APP_PORT} ${scpJumpOption}${target}`}
-            />
-            <CommandBlock label="then open" text={`http://localhost:${EXAMPLE_APP_PORT}`} />
+            <CommandBlock label="the app's address (with your app's port)" text={`http://${ipAddress}:${EXAMPLE_APP_PORT}`} />
+            <p className="text-xs text-muted-foreground">
+              The app must listen on all addresses (0.0.0.0), not only on localhost.
+            </p>
           </>
         )}
       </TabsContent>

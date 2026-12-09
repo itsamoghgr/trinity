@@ -248,8 +248,9 @@ async def test_running_instance_shows_the_ssh_command_parts(client, employee, ma
     listed = await client.get(INSTANCES_URL, headers=authorization_headers(employee))
 
     instance = listed.json()[0]
-    assert instance["ssh_jump_host"] == "trinity-jump@mac-studio-1.test"
-    assert instance["ssh_command"] == f"ssh -J {instance['ssh_jump_host']} {instance['ssh_username']}@{instance['ip_address']}"
+    # A private Mac: the portal says so, and the command is for use on that Mac itself (no jump).
+    assert instance["instance_network"] == "private"
+    assert instance["ssh_command"] == f"ssh {instance['ssh_username']}@{instance['ip_address']}"
 
 
 async def test_instances_on_a_bridged_mac_are_reached_directly(client, employee, make_node, make_instance):
@@ -265,7 +266,7 @@ async def test_instances_on_a_bridged_mac_are_reached_directly(client, employee,
 
     instance = listed.json()[0]
     assert instance["ssh_command"] == f"ssh {instance['ssh_username']}@{instance['ip_address']}"
-    assert instance["ssh_jump_host"] is None
+    assert instance["instance_network"] == "bridged"
 
 
 async def test_an_unknown_instance_network_is_ignored(client, make_node):
@@ -286,9 +287,7 @@ async def test_running_instance_shows_the_ssh_command(client, employee, make_nod
 
     response = await client.get(f"{INSTANCES_URL}/{instance.id}", headers=authorization_headers(employee))
 
-    assert response.json()["ssh_command"] == (
-        f"ssh -J trinity-jump@mac-studio-1.test admin@{FAKE_VIRTUAL_MACHINE_IP_ADDRESS}"
-    )
+    assert response.json()["ssh_command"] == f"ssh admin@{FAKE_VIRTUAL_MACHINE_IP_ADDRESS}"
 
 
 # ── Background jobs (what the Celery worker runs) ────────────────────────────

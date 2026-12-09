@@ -63,7 +63,6 @@ def build_instance_service(database_session: AsyncSession) -> InstanceService:
         user_service,
         role_service,
         audit_log_service,
-        settings,
     )
 
 

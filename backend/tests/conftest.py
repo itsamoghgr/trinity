@@ -488,7 +488,6 @@ def background_instance_service(
         user_service,
         role_service,
         audit_log_service,
-        settings,
     )
 
 

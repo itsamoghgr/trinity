@@ -24,7 +24,8 @@ class Settings(BaseSettings):
     # Empty: the backend makes up a code, which admins see in the portal.
     node_join_code: str = ""
 
-    # The restricted account on each Mac that ssh passes through to reach a VM (ssh -J).
+    # The restricted account on each Mac that ssh could pass through to reach a private VM (ssh -J).
+    # Kept for now, but the portal no longer offers it: private instances are reached from their own Mac.
     ssh_jump_username: str = "trinity-jump"
 
     @property

@@ -11,7 +11,6 @@ import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
-from app.core.configuration import Settings
 from app.core.errors import ConflictError, InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
@@ -92,7 +91,6 @@ class InstanceService:
         user_service: UserService,
         role_service: RoleService,
         audit_log_service: AuditLogService,
-        settings: Settings,
     ) -> None:
         self.audit_log_service = audit_log_service
         self.instance_repository = instance_repository
@@ -100,7 +98,6 @@ class InstanceService:
         self.ssh_key_service = ssh_key_service
         self.user_service = user_service
         self.role_service = role_service
-        self.ssh_jump_username = settings.ssh_jump_username
 
     # ── Reading ──────────────────────────────────────────────────────────────
 
@@ -399,8 +396,8 @@ class InstanceService:
         node = await self.node_service.get_node(instance.node_id) if instance.node_id else None
         if node is None or node.instance_network != InstanceNetwork.BRIDGED:
             raise ConflictError(
-                "This instance is on a private network inside its Mac, so others cannot reach its ports. "
-                "Reach an app from your own computer with the port-forward command under Connect › Web apps."
+                "This instance is on a private network inside its Mac, so only that Mac can reach it: "
+                "there is no firewall port to open."
             )
 
     def _queue_open_ports_update(self, instance: Instance) -> None:
@@ -879,16 +876,12 @@ class InstanceService:
         open_ports: list[InstanceOpenPort],
     ) -> InstanceResponse:
         ip_address = str(instance.ip_address) if instance.ip_address is not None else None
-        ssh_command = ssh_username = ssh_jump_host = None
+        ssh_command = ssh_username = None
         if instance.status == InstanceStatus.RUNNING and ip_address and node is not None:
+            # Bridged: from any computer on the office network. Private: only from the Mac it runs on
+            # (instance_network tells the portal which). The trinity-jump account is not offered.
             ssh_username = image.default_username
-            if node.instance_network == InstanceNetwork.BRIDGED:
-                # The VM has its own address on the office network: straight to it.
-                ssh_command = f"ssh {ssh_username}@{ip_address}"
-            else:
-                # The VM is on the Mac's private network: through the Mac's trinity-jump account.
-                ssh_jump_host = f"{self.ssh_jump_username}@{node.public_address}"
-                ssh_command = f"ssh -J {ssh_jump_host} {ssh_username}@{ip_address}"
+            ssh_command = f"ssh {ssh_username}@{ip_address}"
         return InstanceResponse(
             id=instance.id,
             name=instance.name,
@@ -911,7 +904,6 @@ class InstanceService:
             ip_address=ip_address,
             ssh_command=ssh_command,
             ssh_username=ssh_username,
-            ssh_jump_host=ssh_jump_host,
             failure_message=instance.failure_message,
             creation_step=instance.creation_step,
             download_percent=instance.download_percent,

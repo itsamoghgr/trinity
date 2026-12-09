@@ -63,11 +63,10 @@ export type Instance = {
   disk_in_gigabytes: number
   status: InstanceStatus
   ip_address: string | null
+  /** Only while running. On a private Mac it works only on that Mac itself (see instance_network). */
   ssh_command: string | null
-  /** The parts of ssh_command, for the ~/.ssh/config entry and copying files. Only while running. */
+  /** The login user, for the ~/.ssh/config entry and copying files. Only while running. */
   ssh_username: string | null
-  /** For example trinity-jump@172.26.194.40 */
-  ssh_jump_host: string | null
   failure_message: string | null
   /** While creating: the current step, and the base image download percentage when it is known. */
   creation_step: CreationStep | null

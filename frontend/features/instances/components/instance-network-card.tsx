@@ -39,9 +39,8 @@ export function InstanceNetworkCard({ instance }: { instance: Instance }) {
         <CardHeader>
           <CardTitle>Network</CardTitle>
           <CardDescription>
-            This instance is on a private network inside {instance.node_name ?? "its Mac"}, so others cannot open
-            the apps in it. You can reach one from your own computer with the port-forward command under Connect ›
-            Web apps.
+            This instance is on a private network inside {instance.node_name ?? "its Mac"}: only that Mac itself
+            can reach it, so there are no ports to open. Other computers cannot connect to it.
           </CardDescription>
         </CardHeader>
       </Card>

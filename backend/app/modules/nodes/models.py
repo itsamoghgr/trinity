@@ -26,7 +26,7 @@ class Node(CreatedAndUpdatedAtColumns, Base):
     # Shared secret: the backend sends it to the agent, the agent sends it back with heartbeats.
     # Stored as is (not hashed) because the backend has to send it.
     agent_token: Mapped[str]
-    # The Mac's address on the office network, used in the ssh command (ssh -J trinity-jump@<this> ...).
+    # The Mac's address on the office network (for the trinity-jump account, which the portal no longer offers).
     public_address: Mapped[str]
     status: Mapped[str] = mapped_column(server_default="offline")
     # How instances on this Mac are reached, reported by the agent: "private" (through trinity-jump)

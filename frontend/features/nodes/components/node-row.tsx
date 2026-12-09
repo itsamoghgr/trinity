@@ -145,7 +145,7 @@ export function NodeRow({ node }: { node: Node }) {
           {node.public_address} ·{" "}
           {node.instance_network === "bridged"
             ? "instances on the network"
-            : "instances private (via trinity-jump)"}
+            : "instances private (only reachable on this Mac)"}
         </span>
       </TableCell>
       <TableCell>
