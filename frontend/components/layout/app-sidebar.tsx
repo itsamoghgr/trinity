@@ -2,7 +2,15 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { HouseIcon, MonitorIcon, ServerIcon, SettingsIcon, UsersIcon, type LucideIcon } from "lucide-react"
+import {
+  HouseIcon,
+  MonitorIcon,
+  ServerIcon,
+  SettingsIcon,
+  ShieldCheckIcon,
+  UsersIcon,
+  type LucideIcon,
+} from "lucide-react"
 
 import {
   Sidebar,
@@ -33,6 +41,7 @@ const NAVIGATION_ITEMS: NavigationItem[] = [
 /** Shown only to people with the permission; the Admin group is hidden when none are left. */
 const ADMIN_NAVIGATION_ITEMS: AdminNavigationItem[] = [
   { title: "Users", href: "/admin/users", icon: UsersIcon, permissionKey: "users.view" },
+  { title: "Roles", href: "/admin/roles", icon: ShieldCheckIcon, permissionKey: "roles.manage" },
   { title: "Macs", href: "/admin/nodes", icon: MonitorIcon, permissionKey: "nodes.view" },
 ]
 

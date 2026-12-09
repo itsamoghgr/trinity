@@ -23,6 +23,7 @@ const PAGE_TITLES: Record<string, string> = {
   appearance: "Appearance",
   users: "Users",
   nodes: "Macs",
+  roles: "Roles",
 }
 
 type Crumb = { title: string; href: string }
