@@ -9,6 +9,8 @@ const supabaseAuthUrlForDevelopment =
   process.env.SUPABASE_AUTH_URL_FOR_DEVELOPMENT ?? "http://localhost:9999"
 
 const nextConfig: NextConfig = {
+  // Builds a small self-contained server for the Docker image (see Dockerfile).
+  output: "standalone",
   async rewrites() {
     if (!isDevelopment) {
       return []

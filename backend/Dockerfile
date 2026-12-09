@@ -13,4 +13,8 @@ COPY alembic.ini ./
 COPY migrations ./migrations
 COPY app ./app
 
+# Run as an unprivileged user, never as root.
+RUN useradd --system --no-create-home --shell /usr/sbin/nologin trinity
+USER trinity
+
 EXPOSE 8000
