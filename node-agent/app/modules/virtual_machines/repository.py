@@ -8,7 +8,9 @@ in a name or key can be interpreted as a command.
 import asyncio
 import json
 import logging
+import re
 import subprocess
+from collections.abc import Callable
 from pathlib import Path
 
 from app.core.configuration import Settings
@@ -20,6 +22,9 @@ MEGABYTES_PER_GIGABYTE = 1024
 # Downloading a base image the first time can take a long while.
 CLONE_TIMEOUT_IN_SECONDS = 60 * 60
 COMMAND_TIMEOUT_IN_SECONDS = 120
+# Tart shows download progress as a number with a percent sign, for example "47%" or "47.5%".
+PERCENT_PATTERN = re.compile(rb"(\d{1,3})(?:\.\d+)?%")
+OUTPUT_KEPT_FOR_ERRORS_IN_BYTES = 2000
 
 
 class VirtualMachineRepository:
@@ -37,8 +42,40 @@ class VirtualMachineRepository:
             states[virtual_machine["Name"]] = "running" if is_running else "stopped"
         return states
 
-    async def clone(self, image: str, name: str) -> None:
-        await self._run_tart(["clone", image, name], timeout_in_seconds=CLONE_TIMEOUT_IN_SECONDS)
+    async def clone(self, image: str, name: str, report_download_percent: Callable[[int], None]) -> None:
+        """Copies the base image into a new VM, downloading it first if this Mac does not have it yet.
+
+        Tart's output is read while it runs, and every percentage in it is passed to report_download_percent.
+        """
+        command = [self.tart_command, "clone", image, name]
+        logger.info("running: %s", " ".join(command[:3]))
+        process = await asyncio.create_subprocess_exec(
+            *command,
+            stdin=asyncio.subprocess.DEVNULL,
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT,
+        )
+
+        recent_output = b""
+
+        async def read_output() -> None:
+            nonlocal recent_output
+            while chunk := await process.stdout.read(1024):
+                recent_output = (recent_output + chunk)[-OUTPUT_KEPT_FOR_ERRORS_IN_BYTES:]
+                percentages = PERCENT_PATTERN.findall(chunk)
+                if percentages:
+                    report_download_percent(min(100, int(percentages[-1])))
+            await process.wait()
+
+        try:
+            await asyncio.wait_for(read_output(), timeout=CLONE_TIMEOUT_IN_SECONDS)
+        except TimeoutError as error:
+            process.kill()
+            raise TartCommandError(f"tart clone took longer than {CLONE_TIMEOUT_IN_SECONDS} seconds.") from error
+
+        if process.returncode != 0:
+            message = recent_output.decode(errors="replace").strip()
+            raise TartCommandError(f"tart clone failed: {message}")
 
     async def set_size(self, name: str, cpu_cores: int, memory_in_gigabytes: int, disk_in_gigabytes: int) -> None:
         # Tart takes memory in megabytes and disk in gigabytes. A disk can only grow, never shrink.

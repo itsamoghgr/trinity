@@ -19,6 +19,15 @@ class VirtualMachineState(StrEnum):
     NOT_FOUND = "not_found"
 
 
+class CreationStep(StrEnum):
+    """The steps of creating a VM, in order. They match backend/app/modules/nodes/schemas.py."""
+
+    GETTING_IMAGE = "getting_image"  # downloading the base image the first time, copying it after that
+    STARTING = "starting"
+    WAITING_FOR_NETWORK = "waiting_for_network"
+    ADDING_SSH_KEYS = "adding_ssh_keys"
+
+
 class VirtualMachineSpecification(BaseModel):
     name: VirtualMachineName
     image: Annotated[str, StringConstraints(min_length=1, max_length=255)]
@@ -34,3 +43,6 @@ class VirtualMachineDetails(BaseModel):
     state: VirtualMachineState
     ip_address: str | None = None
     error_message: str | None = None
+    # Only while creating: the current step, and how much of the base image is downloaded (when Tart says).
+    creation_step: CreationStep | None = None
+    download_percent: int | None = None

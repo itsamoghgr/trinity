@@ -10,6 +10,7 @@ import logging
 from app.core.errors import ConflictError, NotFoundError, TartCommandError
 from app.modules.virtual_machines.repository import VirtualMachineRepository
 from app.modules.virtual_machines.schemas import (
+    CreationStep,
     VirtualMachineDetails,
     VirtualMachineSpecification,
     VirtualMachineState,
@@ -51,6 +52,8 @@ class VirtualMachineService:
     def __init__(self, virtual_machine_repository: VirtualMachineRepository) -> None:
         self.virtual_machine_repository = virtual_machine_repository
         self.names_being_created: set[str] = set()
+        # name → (current step, download percentage or None), only while being created.
+        self.creation_progress: dict[str, tuple[CreationStep, int | None]] = {}
         self.failure_messages: dict[str, str] = {}
         self.background_tasks: set[asyncio.Task] = set()
 
@@ -65,11 +68,19 @@ class VirtualMachineService:
         # Keep a reference so the task is not garbage-collected while it runs.
         self.background_tasks.add(task)
         task.add_done_callback(self.background_tasks.discard)
-        return VirtualMachineDetails(name=specification.name, state=VirtualMachineState.CREATING)
+        return VirtualMachineDetails(
+            name=specification.name, state=VirtualMachineState.CREATING, creation_step=CreationStep.GETTING_IMAGE
+        )
 
     async def get(self, name: str) -> VirtualMachineDetails:
         if name in self.names_being_created:
-            return VirtualMachineDetails(name=name, state=VirtualMachineState.CREATING)
+            creation_step, download_percent = self.creation_progress.get(name, (CreationStep.GETTING_IMAGE, None))
+            return VirtualMachineDetails(
+                name=name,
+                state=VirtualMachineState.CREATING,
+                creation_step=creation_step,
+                download_percent=download_percent,
+            )
         if name in self.failure_messages:
             return VirtualMachineDetails(
                 name=name, state=VirtualMachineState.FAILED, error_message=self.failure_messages[name]
@@ -115,15 +126,26 @@ class VirtualMachineService:
 
     async def _create_in_background(self, specification: VirtualMachineSpecification) -> None:
         name = specification.name
+
+        def move_to(step: CreationStep, download_percent: int | None = None) -> None:
+            self.creation_progress[name] = (step, download_percent)
+
         try:
             logger.info("%s: downloading or copying image %s", name, specification.image)
-            await self.virtual_machine_repository.clone(specification.image, name)
+            move_to(CreationStep.GETTING_IMAGE)
+            await self.virtual_machine_repository.clone(
+                specification.image,
+                name,
+                report_download_percent=lambda percent: move_to(CreationStep.GETTING_IMAGE, percent),
+            )
             await self.virtual_machine_repository.set_size(
                 name, specification.cpu_cores, specification.memory_in_gigabytes, specification.disk_in_gigabytes
             )
 
             logger.info("%s: starting", name)
+            move_to(CreationStep.STARTING)
             self.virtual_machine_repository.start_in_background(name)
+            move_to(CreationStep.WAITING_FOR_NETWORK)
             ip_address = await self.virtual_machine_repository.get_ip_address(name, WAIT_FOR_IP_ADDRESS_IN_SECONDS)
             if ip_address is None:
                 raise TartCommandError(
@@ -132,6 +154,7 @@ class VirtualMachineService:
                 )
 
             logger.info("%s: running at %s, adding SSH keys", name, ip_address)
+            move_to(CreationStep.ADDING_SSH_KEYS)
             await self._set_up_inside(name, specification)
             logger.info("%s: ready", name)
         except Exception as error:
@@ -139,6 +162,7 @@ class VirtualMachineService:
             self.failure_messages[name] = str(error)
         finally:
             self.names_being_created.discard(name)
+            self.creation_progress.pop(name, None)
 
     async def _set_up_inside(self, name: str, specification: VirtualMachineSpecification) -> None:
         authorized_keys = "\n".join(specification.ssh_public_keys) + "\n"
