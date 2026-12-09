@@ -1,3 +1,28 @@
 {
-  "releases": []
+  "releases": [
+    {
+      "version": "0.1.0",
+      "released_on": "2026-12-09",
+      "changes": [
+        "Let the owner choose which SSH keys may log in to each instance",
+        "Add an instance page, and choose SSH keys when creating an instance and on its page",
+        "Name the new 'changed the SSH keys of instance' entry in the audit log",
+        "Let the progress bar fill the width on the instance page, so the step is not cut off",
+        "Show the direct ssh command for use on the Mac itself, under the jump command for private Macs",
+        "Let an admin remove a Mac that is gone for good together with its instances",
+        "Let the owner open TCP ports in a bridged instance's firewall",
+        "Add a Network section to the instance page: open and close ports",
+        "Stop the page bouncing at the top and bottom (it dragged the sidebar along), and keep the top bar in place while scrolling",
+        "Refuse localhost as a Mac's public address, and replace an old one with the Mac's real address",
+        "Show private instances as reachable only from their own Mac, without the trinity-jump command",
+        "Choose an instance's SSH keys in a dropdown with ticks instead of a list",
+        "Restyle the portal as red-and-white glass with motion",
+        "Open sub-menus in a portal, so the glass menu no longer cuts off the Theme choices",
+        "Keep the side bar dark in light mode too, as smoky dark glass",
+        "Drop the red light behind the page in light mode, on a plain light grey page",
+        "Make the top bar a floating glass bar, level with the side bar",
+        "Number versions MAJOR.MINOR.PATCH and show them in Settings > About"
+      ]
+    }
+  ]
 }
