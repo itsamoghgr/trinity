@@ -1,0 +1,15 @@
+# Development only: lets the portal running with `npm run dev` on this Mac reach the backend
+# and Supabase Auth. Ports are opened on localhost only, never to the network.
+#
+# Usage, from the deploy/ folder:
+#   docker compose -f docker-compose.yml -f docker-compose.development.yml up -d postgres redis supabase-auth backend celery-worker
+# and set SITE_URL=http://localhost:3000 in deploy/.env so invite links open the development portal.
+
+services:
+  backend:
+    ports:
+      - "127.0.0.1:8000:8000"
+
+  supabase-auth:
+    ports:
+      - "127.0.0.1:9999:9999"

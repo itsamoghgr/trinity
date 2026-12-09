@@ -1,0 +1,149 @@
+name: trinity
+
+# Central Trinity services. Runs inside the trinity-core VM on Mac #1.
+# Usage, from the deploy/ folder:
+#   cp .env.example .env    (then fill in the values)
+#   docker compose up -d
+
+services:
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+      # Read by db/init/01_create_database_and_roles.sql
+      TRINITY_BACKEND_DATABASE_PASSWORD: ${TRINITY_BACKEND_DATABASE_PASSWORD}
+      SUPABASE_AUTH_DATABASE_PASSWORD: ${SUPABASE_AUTH_DATABASE_PASSWORD}
+    volumes:
+      # Since Postgres 18 the image keeps data under /var/lib/postgresql/<major version>/docker,
+      # so the volume is mounted one level up. This keeps future major upgrades side by side.
+      - postgres_data:/var/lib/postgresql
+      - ../db/init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready --username postgres --dbname trinity"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis_data:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+  supabase-auth:
+    # Pinned exactly: upgrading Supabase Auth changes its tables, so we upgrade on purpose.
+    image: supabase/gotrue:v2.199.0
+    restart: unless-stopped
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      GOTRUE_API_HOST: 0.0.0.0
+      GOTRUE_API_PORT: 9999
+      API_EXTERNAL_URL: ${SITE_URL}
+
+      GOTRUE_DB_DRIVER: postgres
+      GOTRUE_DB_DATABASE_URL: postgres://supabase_auth_admin:${SUPABASE_AUTH_DATABASE_PASSWORD}@postgres:5432/trinity?search_path=auth
+      GOTRUE_DB_NAMESPACE: auth
+
+      GOTRUE_SITE_URL: ${SITE_URL}
+      GOTRUE_URI_ALLOW_LIST: ${SITE_URL}/**
+
+      # Nobody signs up on their own: an admin approves the access request and the backend sends an invite.
+      GOTRUE_DISABLE_SIGNUP: "true"
+      GOTRUE_EXTERNAL_EMAIL_ENABLED: "true"
+      GOTRUE_MAILER_AUTOCONFIRM: "false"
+
+      GOTRUE_JWT_SECRET: ${JWT_SECRET}
+      GOTRUE_JWT_EXP: 3600
+      GOTRUE_JWT_AUD: authenticated
+      GOTRUE_JWT_ADMIN_ROLES: service_role
+
+      # Optional two-factor authentication with an authenticator app.
+      GOTRUE_MFA_TOTP_ENROLL_ENABLED: "true"
+      GOTRUE_MFA_TOTP_VERIFY_ENABLED: "true"
+
+      # No email for now: the backend asks Supabase Auth to generate the invite link
+      # (admin api generate_link) and the admin copies it to the employee.
+      # Email sending (SMTP) will be added later.
+
+      # Invite and recovery links point through Caddy, which serves Supabase Auth at /auth/v1.
+      GOTRUE_MAILER_URLPATHS_INVITE: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_CONFIRMATION: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_RECOVERY: /auth/v1/verify
+      GOTRUE_MAILER_URLPATHS_EMAIL_CHANGE: /auth/v1/verify
+
+  backend:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      supabase-auth:
+        condition: service_started
+    environment: &backend_environment
+      DATABASE_URL: postgresql://trinity_backend:${TRINITY_BACKEND_DATABASE_PASSWORD}@postgres:5432/trinity
+      REDIS_URL: redis://redis:6379/0
+      SUPABASE_AUTH_URL: http://supabase-auth:9999
+      SUPABASE_JWT_SECRET: ${JWT_SECRET}
+      SUPABASE_SERVICE_ROLE_KEY: ${SUPABASE_SERVICE_ROLE_KEY}
+      SITE_URL: ${SITE_URL}
+
+  celery-worker:
+    build:
+      context: ../backend
+    restart: unless-stopped
+    command: ["celery", "--app", "app.worker:celery_app","worker", "--loglevel", "info"]
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment: *backend_environment
+
+  frontend:
+    build:
+      context: ../frontend
+      args:
+        # Next.js puts NEXT_PUBLIC_ values into the browser bundle at build time.
+        NEXT_PUBLIC_SITE_URL: ${SITE_URL}
+        NEXT_PUBLIC_SUPABASE_URL: ${SITE_URL}
+        NEXT_PUBLIC_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
+    restart: unless-stopped
+    depends_on:
+      - backend
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on:
+      - frontend
+      - backend
+      - supabase-auth
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      TRINITY_SITE_ADDRESS: ${TRINITY_SITE_ADDRESS}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+volumes:
+  postgres_data:
+  redis_data:
+  caddy_data:
+  caddy_config:

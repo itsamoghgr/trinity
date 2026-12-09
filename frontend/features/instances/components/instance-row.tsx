@@ -1,0 +1,130 @@
+"use client"
+
+import { useState } from "react"
+import { CircleAlertIcon, EllipsisIcon, PlayIcon, SquareIcon, Trash2Icon } from "lucide-react"
+import { toast } from "sonner"
+
+import { CopyButton } from "@/components/shared/copy-button"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { TableCell, TableRow } from "@/components/ui/table"
+
+import { useStartInstance, useStopInstance } from "../instance-hooks"
+import type { Instance } from "../instance-types"
+import { DeleteInstanceDialog } from "./delete-instance-dialog"
+import { InstanceStatusBadge } from "./instance-status-badge"
+
+const MILLISECONDS_IN_A_DAY = 24 * 60 * 60 * 1000
+
+/** Which columns hide on narrow screens. The table header uses the same classes. */
+export const COLUMN_VISIBILITY = {
+  size: "hidden md:table-cell",
+  expires: "hidden lg:table-cell",
+  node: "hidden xl:table-cell",
+}
+
+function describeExpiry(expiresAt: string | null): string {
+  if (expiresAt === null) {
+    return "Never"
+  }
+  const daysLeft = Math.ceil((new Date(expiresAt).getTime() - Date.now()) / MILLISECONDS_IN_A_DAY)
+  if (daysLeft <= 0) {
+    return "Expired"
+  }
+  return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(daysLeft, "day")
+}
+
+export function InstanceRow({ instance }: { instance: Instance }) {
+  const [isDeleteOpen, setIsDeleteOpen] = useState(false)
+  const startInstance = useStartInstance()
+  const stopInstance = useStopInstance()
+
+  const canStart = instance.status === "stopped" || instance.status === "failed"
+  const canStop = instance.status === "running"
+  const canDelete = instance.status !== "deleting" && instance.status !== "deleted"
+  const showsFailure = instance.status === "failed" && instance.failure_message !== null
+
+  function runAction(action: typeof startInstance, doneMessage: string) {
+    action.mutate(instance.id, {
+      onSuccess: () => toast.success(doneMessage),
+      onError: (error) => toast.error(error.message),
+    })
+  }
+
+  return (
+    <>
+      <TableRow className={showsFailure ? "border-b-0" : undefined}>
+        <TableCell className="pl-4 font-mono font-medium">{instance.name}</TableCell>
+        <TableCell>
+          <InstanceStatusBadge status={instance.status} />
+        </TableCell>
+        <TableCell className={`${COLUMN_VISIBILITY.size} text-muted-foreground tabular-nums`}>
+          {instance.cpu_cores} CPU · {instance.memory_in_gigabytes} GB · {instance.disk_in_gigabytes} GB
+          <span className="block text-xs">{instance.image_name}</span>
+        </TableCell>
+        <TableCell className={`${COLUMN_VISIBILITY.node} text-muted-foreground`}>
+          {instance.node_name ?? "—"}
+        </TableCell>
+        <TableCell className={`${COLUMN_VISIBILITY.expires} text-muted-foreground`}>
+          {describeExpiry(instance.expires_at)}
+        </TableCell>
+        <TableCell>
+          {instance.status === "running" && instance.ssh_command ? (
+            <div className="flex w-fit max-w-[26rem] items-center gap-1 rounded-lg bg-muted/60 py-0.5 pr-0.5 pl-3">
+              <code className="min-w-0 truncate font-mono text-xs" title={instance.ssh_command}>
+                {instance.ssh_command}
+              </code>
+              <CopyButton text={instance.ssh_command} label="ssh command" />
+            </div>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )}
+        </TableCell>
+        <TableCell className="w-10 pr-4 text-right">
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${instance.name}`}>
+                <EllipsisIcon />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              <DropdownMenuItem
+                disabled={!canStart}
+                onClick={() => runAction(startInstance, `Starting "${instance.name}".`)}
+              >
+                <PlayIcon /> Start
+              </DropdownMenuItem>
+              <DropdownMenuItem
+                disabled={!canStop}
+                onClick={() => runAction(stopInstance, `Stopping "${instance.name}".`)}
+              >
+                <SquareIcon /> Stop
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
+              <DropdownMenuItem variant="destructive" disabled={!canDelete} onClick={() => setIsDeleteOpen(true)}>
+                <Trash2Icon /> Delete
+              </DropdownMenuItem>
+            </DropdownMenuContent>
+          </DropdownMenu>
+          <DeleteInstanceDialog instance={instance} open={isDeleteOpen} onOpenChange={setIsDeleteOpen} />
+        </TableCell>
+      </TableRow>
+      {showsFailure ? (
+        <TableRow className="hover:bg-transparent">
+          <TableCell colSpan={7} className="pt-0">
+            <div className="flex items-start gap-2 text-xs text-destructive">
+              <CircleAlertIcon className="mt-px size-3.5 shrink-0" />
+              <span className="whitespace-normal">{instance.failure_message}</span>
+            </div>
+          </TableCell>
+        </TableRow>
+      ) : null}
+    </>
+  )
+}

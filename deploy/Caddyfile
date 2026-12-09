@@ -1,0 +1,21 @@
+# Single entry point for the portal.
+# TRINITY_SITE_ADDRESS examples:
+#   :80                    plain http on any hostname (lab test)
+#   trinity.office.local   https with a certificate from Caddy's internal authority (add "tls internal" below)
+
+{$TRINITY_SITE_ADDRESS::80} {
+	# Supabase Auth, at the same path supabase-js expects: <site>/auth/v1/...
+	handle_path /auth/v1/* {
+		reverse_proxy supabase-auth:9999
+	}
+
+	# FastAPI backend. The /api prefix is kept, so backend routes start with /api.
+	handle /api/* {
+		reverse_proxy backend:8000
+	}
+
+	# Everything else is the Next.js portal.
+	handle {
+		reverse_proxy frontend:3000
+	}
+}

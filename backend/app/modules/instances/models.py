@@ -1,0 +1,70 @@
+"""Database tables for instances (VMs) and the base images they are created from. Only this module uses them."""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import CheckConstraint, ForeignKey, Index, text
+from sqlalchemy.dialects.postgresql import INET
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base, CreatedAndUpdatedAtColumns, CreatedAtColumn
+
+
+class InstanceImage(CreatedAtColumn, Base):
+    __tablename__ = "instance_images"
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    name: Mapped[str] = mapped_column(unique=True)
+    # The Tart image to clone, for example ghcr.io/cirruslabs/ubuntu:24.04
+    tart_image: Mapped[str]
+    # The user that exists inside the image; people log in as this user.
+    default_username: Mapped[str]
+    minimum_disk_in_gigabytes: Mapped[int]
+    is_enabled: Mapped[bool] = mapped_column(server_default=text("true"))
+
+
+class Instance(CreatedAndUpdatedAtColumns, Base):
+    __tablename__ = "instances"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('pending', 'creating', 'starting', 'running', 'stopping', 'stopped', "
+            "'deleting', 'deleted', 'failed')",
+            name="status_allowed_values",
+        ),
+        CheckConstraint("cpu_cores > 0", name="cpu_cores_positive"),
+        CheckConstraint("memory_in_gigabytes > 0", name="memory_in_gigabytes_positive"),
+        CheckConstraint("disk_in_gigabytes > 0", name="disk_in_gigabytes_positive"),
+        # A person cannot have two instances with the same name, but may reuse the name of a deleted one.
+        Index(
+            "uq_instances_owner_user_id_name_not_deleted",
+            "owner_user_id",
+            "name",
+            unique=True,
+            postgresql_where=text("deleted_at IS NULL"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    name: Mapped[str]
+    owner_user_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("users.id", ondelete="RESTRICT"), index=True)
+    node_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("nodes.id", ondelete="RESTRICT"), index=True)
+    image_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("instance_images.id", ondelete="RESTRICT"))
+
+    cpu_cores: Mapped[int]
+    memory_in_gigabytes: Mapped[int]
+    disk_in_gigabytes: Mapped[int]
+
+    status: Mapped[str] = mapped_column(server_default="pending")
+    # The VM's name in Tart on the Mac: "trinity-<instance id>". Never typed by a person.
+    tart_vm_name: Mapped[str] = mapped_column(unique=True)
+    ip_address: Mapped[str | None] = mapped_column(INET)
+    failure_message: Mapped[str | None]
+
+    # Empty means it never expires (the owner's role has no lifetime).
+    expires_at: Mapped[datetime | None]
+    # Set when disabling the owner stopped this instance, so enabling them starts it again.
+    restart_when_owner_enabled: Mapped[bool] = mapped_column(server_default=text("false"))
+
+    last_started_at: Mapped[datetime | None]
+    last_stopped_at: Mapped[datetime | None]
+    deleted_at: Mapped[datetime | None]

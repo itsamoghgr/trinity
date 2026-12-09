@@ -1,0 +1,50 @@
+"""Database table for the Mac Studios (nodes). Only this module uses it."""
+
+import uuid
+from datetime import datetime
+
+from sqlalchemy import CheckConstraint, text
+from sqlalchemy.orm import Mapped, mapped_column
+
+from app.core.database import Base, CreatedAndUpdatedAtColumns
+
+
+class Node(CreatedAndUpdatedAtColumns, Base):
+    __tablename__ = "nodes"
+    __table_args__ = (
+        CheckConstraint("status IN ('online', 'offline', 'maintenance')", name="status_allowed_values"),
+        CheckConstraint("allocated_cpu_cores >= 0", name="allocated_cpu_cores_not_negative"),
+        CheckConstraint("allocated_memory_in_gigabytes >= 0", name="allocated_memory_in_gigabytes_not_negative"),
+        CheckConstraint("allocated_disk_in_gigabytes >= 0", name="allocated_disk_in_gigabytes_not_negative"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    name: Mapped[str] = mapped_column(unique=True)
+    # Where the backend reaches this Mac's node-agent, for example http://192.168.1.21:7070
+    agent_url: Mapped[str]
+    # Shared secret: the backend sends it to the agent, the agent sends it back with heartbeats.
+    # Stored as is (not hashed) because the backend has to send it.
+    agent_token: Mapped[str]
+    # The Mac's address on the office network, used in the ssh command (ssh -J trinity-jump@<this> ...).
+    public_address: Mapped[str]
+    status: Mapped[str] = mapped_column(server_default="offline")
+
+    # Reported by the agent in every heartbeat.
+    total_cpu_cores: Mapped[int] = mapped_column(server_default=text("0"))
+    total_memory_in_gigabytes: Mapped[int] = mapped_column(server_default=text("0"))
+    total_disk_in_gigabytes: Mapped[int] = mapped_column(server_default=text("0"))
+
+    # Kept free for macOS itself (and the trinity-core VM on Mac #1).
+    reserved_cpu_cores: Mapped[int] = mapped_column(server_default=text("2"))
+    reserved_memory_in_gigabytes: Mapped[int] = mapped_column(server_default=text("8"))
+    reserved_disk_in_gigabytes: Mapped[int] = mapped_column(server_default=text("50"))
+
+    # Sum of the sizes of this Mac's instances that are not deleted.
+    # Kept here (instead of counted from the instances table) so the nodes module does not need
+    # the instances module, and so two people cannot take the last free space at the same moment.
+    allocated_cpu_cores: Mapped[int] = mapped_column(server_default=text("0"))
+    allocated_memory_in_gigabytes: Mapped[int] = mapped_column(server_default=text("0"))
+    allocated_disk_in_gigabytes: Mapped[int] = mapped_column(server_default=text("0"))
+
+    agent_version: Mapped[str | None]
+    last_heartbeat_at: Mapped[datetime | None]

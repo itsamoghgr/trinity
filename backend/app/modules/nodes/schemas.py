@@ -1,0 +1,131 @@
+"""Request and response shapes for nodes, and the messages exchanged with a node-agent.
+
+Other modules may use these shapes; they never use this module's models or repository.
+"""
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated
+
+from pydantic import AnyHttpUrl, BaseModel, BeforeValidator, Field, StringConstraints
+
+
+def trim_and_lowercase(value: object) -> object:
+    """Runs before the pattern check, so "Mac-Studio-1" is accepted and stored as "mac-studio-1"."""
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+NodeName = Annotated[str, BeforeValidator(trim_and_lowercase), StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,49}$")]
+NotNegativeNumber = Annotated[int, Field(ge=0)]
+Address = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=255)]
+
+
+class NodeStatus(StrEnum):
+    ONLINE = "online"
+    OFFLINE = "offline"  # no heartbeat recently
+    MAINTENANCE = "maintenance"  # set by an admin: no new instances are placed here
+
+
+class VirtualMachineState(StrEnum):
+    """What a node-agent reports about one VM."""
+
+    CREATING = "creating"
+    RUNNING = "running"
+    STOPPED = "stopped"
+    FAILED = "failed"
+    NOT_FOUND = "not_found"
+
+
+# ── Admin requests and responses ─────────────────────────────────────────────
+
+
+class NodeRegistrationRequest(BaseModel):
+    name: NodeName
+    agent_url: AnyHttpUrl
+    public_address: Address
+    reserved_cpu_cores: NotNegativeNumber = 2
+    reserved_memory_in_gigabytes: NotNegativeNumber = 8
+    reserved_disk_in_gigabytes: NotNegativeNumber = 50
+
+
+class NodeUpdateRequest(BaseModel):
+    """Only the fields that are sent are changed."""
+
+    name: NodeName | None = None
+    agent_url: AnyHttpUrl | None = None
+    public_address: Address | None = None
+    reserved_cpu_cores: NotNegativeNumber | None = None
+    reserved_memory_in_gigabytes: NotNegativeNumber | None = None
+    reserved_disk_in_gigabytes: NotNegativeNumber | None = None
+    # Only "maintenance" or "online" (to end maintenance) can be set by hand.
+    status: NodeStatus | None = None
+
+
+class NodeResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    agent_url: str
+    public_address: str
+    status: NodeStatus
+    total_cpu_cores: int
+    total_memory_in_gigabytes: int
+    total_disk_in_gigabytes: int
+    reserved_cpu_cores: int
+    reserved_memory_in_gigabytes: int
+    reserved_disk_in_gigabytes: int
+    allocated_cpu_cores: int
+    allocated_memory_in_gigabytes: int
+    allocated_disk_in_gigabytes: int
+    free_cpu_cores: int
+    free_memory_in_gigabytes: int
+    free_disk_in_gigabytes: int
+    agent_version: str | None
+    last_heartbeat_at: datetime | None
+    created_at: datetime
+
+
+class NodeRegistrationResponse(BaseModel):
+    """agent_token is shown only once: put it in the node-agent's settings on that Mac."""
+
+    node: NodeResponse
+    agent_token: str
+
+
+# ── Messages between the backend and a node-agent ────────────────────────────
+
+
+class HeartbeatRequest(BaseModel):
+    """Sent by the node-agent every 30 seconds."""
+
+    total_cpu_cores: NotNegativeNumber
+    total_memory_in_gigabytes: NotNegativeNumber
+    total_disk_in_gigabytes: NotNegativeNumber
+    agent_version: str
+
+
+class VirtualMachineSpecification(BaseModel):
+    """What the backend asks a node-agent to create."""
+
+    name: str
+    image: str
+    username: str
+    cpu_cores: int
+    memory_in_gigabytes: int
+    disk_in_gigabytes: int
+    ssh_public_keys: list[str]
+
+
+class VirtualMachineDetails(BaseModel):
+    name: str
+    state: VirtualMachineState
+    ip_address: str | None = None
+    error_message: str | None = None
+
+
+class CapacityRequest(BaseModel):
+    """The size of an instance, used to reserve or release space on a node."""
+
+    cpu_cores: int
+    memory_in_gigabytes: int
+    disk_in_gigabytes: int

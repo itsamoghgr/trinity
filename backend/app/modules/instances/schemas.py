@@ -1,0 +1,67 @@
+"""Request and response shapes for instances and base images."""
+
+import uuid
+from datetime import datetime
+from enum import StrEnum
+from typing import Annotated
+
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, StringConstraints
+
+
+def trim_and_lowercase(value: object) -> object:
+    """Runs before the pattern check, so "Web-Server" is accepted and stored as "web-server"."""
+    return value.strip().lower() if isinstance(value, str) else value
+
+
+# Lowercase letters, digits and hyphens, starting with a letter: safe as a hostname.
+InstanceName = Annotated[str, BeforeValidator(trim_and_lowercase), StringConstraints(pattern=r"^[a-z][a-z0-9-]{0,39}$")]
+
+
+class InstanceStatus(StrEnum):
+    PENDING = "pending"  # saved, waiting for the background job
+    CREATING = "creating"
+    STARTING = "starting"
+    RUNNING = "running"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+    DELETING = "deleting"
+    DELETED = "deleted"
+    FAILED = "failed"
+
+
+class InstanceImageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: uuid.UUID
+    name: str
+    default_username: str
+    minimum_disk_in_gigabytes: int
+
+
+class InstanceCreateRequest(BaseModel):
+    name: InstanceName
+    image_id: uuid.UUID
+    cpu_cores: Annotated[int, Field(ge=1, le=64)] = 2
+    memory_in_gigabytes: Annotated[int, Field(ge=1, le=512)] = 4
+    disk_in_gigabytes: Annotated[int, Field(ge=10, le=4000)] = 50
+
+
+class InstanceResponse(BaseModel):
+    id: uuid.UUID
+    name: str
+    owner_user_id: uuid.UUID
+    node_name: str | None
+    image_name: str
+    cpu_cores: int
+    memory_in_gigabytes: int
+    disk_in_gigabytes: int
+    status: InstanceStatus
+    ip_address: str | None
+    # Ready to copy, only while the instance is running.
+    ssh_command: str | None
+    failure_message: str | None
+    expires_at: datetime | None
+    last_started_at: datetime | None
+    last_stopped_at: datetime | None
+    created_at: datetime
+    updated_at: datetime

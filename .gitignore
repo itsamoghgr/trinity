@@ -1,0 +1,20 @@
+# Secrets
+.env
+deploy/.env
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Node.js and Next.js
+node_modules/
+.next/
+out/
+next-env.d.ts
+
+# macOS
+.DS_Store

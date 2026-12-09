@@ -1,0 +1,118 @@
+"""Data access for instances: the instances and instance_images tables, and queuing background jobs.
+
+Only InstanceService uses this repository.
+"""
+
+import uuid
+from dataclasses import dataclass
+
+from sqlalchemy import event, func, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import Session
+
+from app.core.errors import ConflictError
+from app.modules.instances.models import Instance, InstanceImage
+
+JOBS_WAITING_FOR_COMMIT = "instance_jobs_waiting_for_commit"
+
+
+@dataclass
+class ResourceUsage:
+    number_of_instances: int
+    cpu_cores: int
+    memory_in_gigabytes: int
+    disk_in_gigabytes: int
+
+
+class InstanceRepository:
+    def __init__(self, database_session: AsyncSession) -> None:
+        self.database_session = database_session
+
+    # ── Base images ──────────────────────────────────────────────────────────
+
+    async def list_images(self, only_enabled: bool) -> list[InstanceImage]:
+        query = select(InstanceImage).order_by(InstanceImage.name)
+        if only_enabled:
+            query = query.where(InstanceImage.is_enabled.is_(True))
+        return list(await self.database_session.scalars(query))
+
+    async def get_image_by_id(self, image_id: uuid.UUID) -> InstanceImage | None:
+        return await self.database_session.get(InstanceImage, image_id)
+
+    # ── Instances ────────────────────────────────────────────────────────────
+
+    async def list_instances(self, owner_user_id: uuid.UUID | None) -> list[Instance]:
+        """Instances that are not deleted; all of them when owner_user_id is None."""
+        query = select(Instance).where(Instance.deleted_at.is_(None)).order_by(Instance.created_at)
+        if owner_user_id is not None:
+            query = query.where(Instance.owner_user_id == owner_user_id)
+        return list(await self.database_session.scalars(query))
+
+    async def get_instance_by_id(self, instance_id: uuid.UUID) -> Instance | None:
+        return await self.database_session.get(Instance, instance_id)
+
+    async def get_instance_by_id_for_update(self, instance_id: uuid.UUID) -> Instance | None:
+        """Locks the row until the transaction ends, so two actions on one instance do not overlap."""
+        return await self.database_session.scalar(
+            select(Instance).where(Instance.id == instance_id).with_for_update()
+        )
+
+    async def get_usage_of_owner(self, owner_user_id: uuid.UUID) -> ResourceUsage:
+        row = (
+            await self.database_session.execute(
+                select(
+                    func.count(),
+                    func.coalesce(func.sum(Instance.cpu_cores), 0),
+                    func.coalesce(func.sum(Instance.memory_in_gigabytes), 0),
+                    func.coalesce(func.sum(Instance.disk_in_gigabytes), 0),
+                ).where(Instance.owner_user_id == owner_user_id, Instance.deleted_at.is_(None))
+            )
+        ).one()
+        return ResourceUsage(*row)
+
+    async def add_instance(self, instance: Instance) -> Instance:
+        self.database_session.add(instance)
+        await self._save_changes(conflict_message=f"You already have an instance named '{instance.name}'.")
+        return instance
+
+    async def save_instance(self, instance: Instance) -> Instance:
+        await self._save_changes(conflict_message="Could not save the instance.")
+        return instance
+
+    async def save_progress(self) -> None:
+        """Background jobs only: commit now, so the portal sees each step (creating, running) as it happens."""
+        await self.database_session.commit()
+
+    # ── Background jobs ──────────────────────────────────────────────────────
+
+    def queue_job_after_commit(self, job_name: str, instance_id: uuid.UUID) -> None:
+        """Sends the job to Celery only once the instance is really saved.
+
+        If it were sent straight away, the worker could start before the request's transaction
+        is committed and not find the instance. If the transaction is rolled back, nothing is sent.
+        """
+        session = self.database_session.sync_session
+        waiting_jobs = session.info.setdefault(JOBS_WAITING_FOR_COMMIT, [])
+        if not event.contains(session, "after_commit", _send_waiting_jobs):
+            event.listen(session, "after_commit", _send_waiting_jobs)
+            event.listen(session, "after_rollback", _forget_waiting_jobs)
+        waiting_jobs.append((job_name, str(instance_id)))
+
+    async def _save_changes(self, conflict_message: str) -> None:
+        try:
+            await self.database_session.flush()
+        except IntegrityError as error:
+            raise ConflictError(conflict_message) from error
+
+
+def _send_waiting_jobs(session: Session) -> None:
+    # Imported here, not at the top: app.worker imports this module, so a top-level import would loop.
+    from app.worker import celery_app
+
+    for job_name, instance_id in session.info.pop(JOBS_WAITING_FOR_COMMIT, []):
+        celery_app.send_task(job_name, args=[instance_id])
+
+
+def _forget_waiting_jobs(session: Session) -> None:
+    session.info.pop(JOBS_WAITING_FOR_COMMIT, None)

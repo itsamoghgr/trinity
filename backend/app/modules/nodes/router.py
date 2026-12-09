@@ -1,0 +1,60 @@
+"""HTTP endpoints for nodes (the Mac Studios). Endpoints only call NodeService."""
+
+import uuid
+from typing import Annotated
+
+from fastapi import APIRouter, Depends, status
+
+from app.modules.nodes.dependencies import get_agent_token, get_node_service
+from app.modules.nodes.schemas import (
+    HeartbeatRequest,
+    NodeRegistrationRequest,
+    NodeRegistrationResponse,
+    NodeResponse,
+    NodeUpdateRequest,
+)
+from app.modules.nodes.service import NodeService
+from app.modules.roles.schemas import PermissionKey
+from app.modules.users.dependencies import require_permission
+from app.modules.users.schemas import AuthenticatedUser
+
+router = APIRouter(prefix="/api/nodes", tags=["nodes"])
+
+NodeServiceDependency = Annotated[NodeService, Depends(get_node_service)]
+NodeViewer = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.NODES_VIEW))]
+NodeManager = Annotated[AuthenticatedUser, Depends(require_permission(PermissionKey.NODES_MANAGE))]
+
+
+@router.get("", response_model=list[NodeResponse])
+async def list_nodes(node_viewer: NodeViewer, node_service: NodeServiceDependency):
+    return await node_service.list_nodes()
+
+
+@router.post("", response_model=NodeRegistrationResponse, status_code=status.HTTP_201_CREATED)
+async def register_node(
+    request: NodeRegistrationRequest, node_manager: NodeManager, node_service: NodeServiceDependency
+):
+    return await node_service.register_node(request)
+
+
+@router.get("/{node_id}", response_model=NodeResponse)
+async def get_node(node_id: uuid.UUID, node_viewer: NodeViewer, node_service: NodeServiceDependency):
+    return await node_service.get_node(node_id)
+
+
+@router.patch("/{node_id}", response_model=NodeResponse)
+async def update_node(
+    node_id: uuid.UUID, request: NodeUpdateRequest, node_manager: NodeManager, node_service: NodeServiceDependency
+):
+    return await node_service.update_node(node_id, request)
+
+
+@router.post("/{node_id}/heartbeat", response_model=NodeResponse)
+async def record_heartbeat(
+    node_id: uuid.UUID,
+    report: HeartbeatRequest,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    node_service: NodeServiceDependency,
+):
+    """Called by the node-agent on the Mac, with its agent token instead of a user login."""
+    return await node_service.record_heartbeat(node_id, agent_token, report)

@@ -1,0 +1,154 @@
+"""The steps to create, start, stop and delete a VM on this Mac, and what to report about it.
+
+Creating takes minutes, so create() returns straight away with "creating" and the steps run in
+the background; the backend keeps asking get() until the VM is running or failed.
+"""
+
+import asyncio
+import logging
+
+from app.core.errors import ConflictError, NotFoundError, TartCommandError
+from app.modules.virtual_machines.repository import VirtualMachineRepository
+from app.modules.virtual_machines.schemas import (
+    VirtualMachineDetails,
+    VirtualMachineSpecification,
+    VirtualMachineState,
+)
+
+logger = logging.getLogger(__name__)
+
+WAIT_FOR_IP_ADDRESS_IN_SECONDS = 300
+# Right after boot the guest agent inside the VM may not be ready yet, so the setup is retried.
+SETUP_ATTEMPTS = 20
+SECONDS_BETWEEN_SETUP_ATTEMPTS = 6
+QUICK_IP_ADDRESS_LOOKUP_IN_SECONDS = 2
+
+# Runs inside the new VM as root. The SSH keys arrive on standard input; $1 is the user name.
+# 1. Puts the keys in the user's authorized_keys.
+# 2. Keeps sudo working without a password, then locks the image's built-in password
+#    so only the owner's SSH key can log in.
+# 3. Turns off password logins for SSH.
+SETUP_INSIDE_VIRTUAL_MACHINE = r"""
+set -eu
+user_name="$1"
+home_folder="$(getent passwd "$user_name" | cut -d: -f6)"
+install -d -m 700 -o "$user_name" -g "$user_name" "$home_folder/.ssh"
+cat > "$home_folder/.ssh/authorized_keys"
+chown "$user_name:$user_name" "$home_folder/.ssh/authorized_keys"
+chmod 600 "$home_folder/.ssh/authorized_keys"
+printf '%s ALL=(ALL) NOPASSWD:ALL\n' "$user_name" > /etc/sudoers.d/90-trinity
+chmod 440 /etc/sudoers.d/90-trinity
+passwd -l "$user_name"
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/00-trinity.conf
+systemctl reload ssh || systemctl reload sshd
+"""
+
+
+class VirtualMachineService:
+    """One instance for the whole node-agent, so it remembers VMs that are still being created."""
+
+    def __init__(self, virtual_machine_repository: VirtualMachineRepository) -> None:
+        self.virtual_machine_repository = virtual_machine_repository
+        self.names_being_created: set[str] = set()
+        self.failure_messages: dict[str, str] = {}
+        self.background_tasks: set[asyncio.Task] = set()
+
+    async def create(self, specification: VirtualMachineSpecification) -> VirtualMachineDetails:
+        existing_names = await self.virtual_machine_repository.list_virtual_machines()
+        if specification.name in existing_names or specification.name in self.names_being_created:
+            raise ConflictError(f"A VM named {specification.name} already exists on this Mac.")
+
+        self.names_being_created.add(specification.name)
+        self.failure_messages.pop(specification.name, None)
+        task = asyncio.create_task(self._create_in_background(specification))
+        # Keep a reference so the task is not garbage-collected while it runs.
+        self.background_tasks.add(task)
+        task.add_done_callback(self.background_tasks.discard)
+        return VirtualMachineDetails(name=specification.name, state=VirtualMachineState.CREATING)
+
+    async def get(self, name: str) -> VirtualMachineDetails:
+        if name in self.names_being_created:
+            return VirtualMachineDetails(name=name, state=VirtualMachineState.CREATING)
+        if name in self.failure_messages:
+            return VirtualMachineDetails(
+                name=name, state=VirtualMachineState.FAILED, error_message=self.failure_messages[name]
+            )
+
+        state = (await self.virtual_machine_repository.list_virtual_machines()).get(name)
+        if state is None:
+            raise NotFoundError(f"There is no VM named {name} on this Mac.")
+        if state == "running":
+            ip_address = await self.virtual_machine_repository.get_ip_address(
+                name, QUICK_IP_ADDRESS_LOOKUP_IN_SECONDS
+            )
+            return VirtualMachineDetails(name=name, state=VirtualMachineState.RUNNING, ip_address=ip_address)
+        return VirtualMachineDetails(name=name, state=VirtualMachineState.STOPPED)
+
+    async def start(self, name: str) -> VirtualMachineDetails:
+        details = await self.get(name)
+        if details.state == VirtualMachineState.STOPPED:
+            self.virtual_machine_repository.start_in_background(name)
+        elif details.state != VirtualMachineState.RUNNING:
+            raise ConflictError(f"Cannot start a VM that is {details.state.value}.")
+        return details
+
+    async def stop(self, name: str) -> VirtualMachineDetails:
+        details = await self.get(name)
+        if details.state == VirtualMachineState.RUNNING:
+            await self.virtual_machine_repository.stop(name)
+        elif details.state != VirtualMachineState.STOPPED:
+            raise ConflictError(f"Cannot stop a VM that is {details.state.value}.")
+        return await self.get(name)
+
+    async def delete(self, name: str) -> None:
+        if name in self.names_being_created:
+            raise ConflictError(f"{name} is still being created; delete it once that finishes.")
+        self.failure_messages.pop(name, None)
+
+        state = (await self.virtual_machine_repository.list_virtual_machines()).get(name)
+        if state is None:
+            raise NotFoundError(f"There is no VM named {name} on this Mac.")
+        if state == "running":
+            await self.virtual_machine_repository.stop(name)
+        await self.virtual_machine_repository.delete(name)
+
+    async def _create_in_background(self, specification: VirtualMachineSpecification) -> None:
+        name = specification.name
+        try:
+            logger.info("%s: downloading or copying image %s", name, specification.image)
+            await self.virtual_machine_repository.clone(specification.image, name)
+            await self.virtual_machine_repository.set_size(
+                name, specification.cpu_cores, specification.memory_in_gigabytes, specification.disk_in_gigabytes
+            )
+
+            logger.info("%s: starting", name)
+            self.virtual_machine_repository.start_in_background(name)
+            ip_address = await self.virtual_machine_repository.get_ip_address(name, WAIT_FOR_IP_ADDRESS_IN_SECONDS)
+            if ip_address is None:
+                raise TartCommandError(
+                    "The VM started but got no network address. Console output: "
+                    + self.virtual_machine_repository.read_log_tail(name)
+                )
+
+            logger.info("%s: running at %s, adding SSH keys", name, ip_address)
+            await self._set_up_inside(name, specification)
+            logger.info("%s: ready", name)
+        except Exception as error:
+            logger.exception("%s: creating failed", name)
+            self.failure_messages[name] = str(error)
+        finally:
+            self.names_being_created.discard(name)
+
+    async def _set_up_inside(self, name: str, specification: VirtualMachineSpecification) -> None:
+        authorized_keys = "\n".join(specification.ssh_public_keys) + "\n"
+        command = ["sudo", "sh", "-c", SETUP_INSIDE_VIRTUAL_MACHINE, "trinity-setup", specification.username]
+        last_error: Exception | None = None
+        for _ in range(SETUP_ATTEMPTS):
+            try:
+                await self.virtual_machine_repository.run_inside(name, command, authorized_keys)
+                return
+            except TartCommandError as error:
+                last_error = error
+                await asyncio.sleep(SECONDS_BETWEEN_SETUP_ATTEMPTS)
+        raise TartCommandError(f"Could not add the SSH keys inside the VM: {last_error}")

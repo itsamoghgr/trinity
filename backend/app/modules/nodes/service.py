@@ -1,0 +1,215 @@
+"""Business rules for nodes: registering Macs, heartbeats, free capacity, choosing a Mac,
+and asking a Mac's node-agent to create, start, stop or delete a VM.
+
+Other modules call this service. They never use this module's repository or models directly.
+This module depends on no other module's service.
+"""
+
+import secrets
+import uuid
+from datetime import UTC, datetime, timedelta
+
+from app.core.errors import AuthenticationError, ConflictError, InvalidRequestError, NotFoundError
+from app.modules.nodes.models import Node
+from app.modules.nodes.repository import NodeRepository
+from app.modules.nodes.schemas import (
+    CapacityRequest,
+    HeartbeatRequest,
+    NodeRegistrationRequest,
+    NodeRegistrationResponse,
+    NodeResponse,
+    NodeStatus,
+    NodeUpdateRequest,
+    VirtualMachineDetails,
+    VirtualMachineSpecification,
+    VirtualMachineState,
+)
+
+# Agents send a heartbeat every 30 seconds; after 3 missed ones the Mac counts as offline.
+HEARTBEAT_TIMEOUT = timedelta(seconds=90)
+
+
+class NodeService:
+    def __init__(self, node_repository: NodeRepository) -> None:
+        self.node_repository = node_repository
+
+    # ── Managing nodes ───────────────────────────────────────────────────────
+
+    async def register_node(self, request: NodeRegistrationRequest) -> NodeRegistrationResponse:
+        agent_token = secrets.token_urlsafe(32)
+        node = await self.node_repository.add_node(
+            Node(
+                name=request.name,
+                agent_url=str(request.agent_url).rstrip("/"),
+                agent_token=agent_token,
+                public_address=request.public_address,
+                status=NodeStatus.OFFLINE.value,
+                reserved_cpu_cores=request.reserved_cpu_cores,
+                reserved_memory_in_gigabytes=request.reserved_memory_in_gigabytes,
+                reserved_disk_in_gigabytes=request.reserved_disk_in_gigabytes,
+            )
+        )
+        return NodeRegistrationResponse(node=self._to_response(node), agent_token=agent_token)
+
+    async def list_nodes(self) -> list[NodeResponse]:
+        return [self._to_response(node) for node in await self.node_repository.list_nodes()]
+
+    async def get_node(self, node_id: uuid.UUID) -> NodeResponse:
+        return self._to_response(await self._get_node_or_raise(node_id))
+
+    async def update_node(self, node_id: uuid.UUID, request: NodeUpdateRequest) -> NodeResponse:
+        node = await self._get_node_or_raise(node_id)
+        changes = request.model_dump(exclude_unset=True, exclude_none=True)
+
+        new_status = changes.pop("status", None)
+        if new_status == NodeStatus.OFFLINE:
+            raise InvalidRequestError("A node becomes offline by itself when heartbeats stop.")
+        if new_status is not None:
+            node.status = new_status.value
+        if "agent_url" in changes:
+            changes["agent_url"] = str(changes["agent_url"]).rstrip("/")
+        for field_name, value in changes.items():
+            setattr(node, field_name, value)
+
+        return self._to_response(await self.node_repository.save_node(node))
+
+    async def record_heartbeat(
+        self, node_id: uuid.UUID, agent_token: str | None, report: HeartbeatRequest
+    ) -> NodeResponse:
+        node = await self.node_repository.get_node_by_id(node_id)
+        # Same answer for "no such node" and "wrong token", so nothing is given away.
+        if node is None or agent_token is None or not secrets.compare_digest(node.agent_token, agent_token):
+            raise AuthenticationError("Unknown node or wrong agent token.")
+
+        node.total_cpu_cores = report.total_cpu_cores
+        node.total_memory_in_gigabytes = report.total_memory_in_gigabytes
+        node.total_disk_in_gigabytes = report.total_disk_in_gigabytes
+        node.agent_version = report.agent_version
+        node.last_heartbeat_at = datetime.now(UTC)
+        if node.status != NodeStatus.MAINTENANCE:
+            node.status = NodeStatus.ONLINE.value
+        return self._to_response(await self.node_repository.save_node(node))
+
+    # ── Capacity, used by the instances module ───────────────────────────────
+
+    async def choose_and_reserve_node(self, size: CapacityRequest) -> NodeResponse:
+        """Picks the online Mac with the most free memory that fits, and reserves the space on it.
+
+        The rows stay locked until the request's transaction ends, so two people creating
+        instances at the same moment cannot both take the last free space.
+        """
+        candidates = [
+            node
+            for node in await self.node_repository.list_nodes_with_status_for_update(NodeStatus.ONLINE.value)
+            if self._has_recent_heartbeat(node) and self._fits(node, size)
+        ]
+        if not candidates:
+            raise ConflictError(
+                "No Mac has enough free capacity for this size right now. Try a smaller size or ask an admin."
+            )
+
+        chosen_node = max(candidates, key=lambda node: self._free_memory_in_gigabytes(node))
+        chosen_node.allocated_cpu_cores += size.cpu_cores
+        chosen_node.allocated_memory_in_gigabytes += size.memory_in_gigabytes
+        chosen_node.allocated_disk_in_gigabytes += size.disk_in_gigabytes
+        return self._to_response(await self.node_repository.save_node(chosen_node))
+
+    async def release_capacity(self, node_id: uuid.UUID, size: CapacityRequest) -> None:
+        node = await self.node_repository.get_node_by_id_for_update(node_id)
+        if node is None:
+            return
+        node.allocated_cpu_cores = max(0, node.allocated_cpu_cores - size.cpu_cores)
+        node.allocated_memory_in_gigabytes = max(0, node.allocated_memory_in_gigabytes - size.memory_in_gigabytes)
+        node.allocated_disk_in_gigabytes = max(0, node.allocated_disk_in_gigabytes - size.disk_in_gigabytes)
+        await self.node_repository.save_node(node)
+
+    # ── VMs on a node, used by the instances module ──────────────────────────
+
+    async def create_virtual_machine(
+        self, node_id: uuid.UUID, specification: VirtualMachineSpecification
+    ) -> VirtualMachineDetails:
+        node = await self._get_node_or_raise(node_id)
+        response = await self.node_repository.create_virtual_machine(node, specification.model_dump())
+        return VirtualMachineDetails.model_validate(response)
+
+    async def start_virtual_machine(self, node_id: uuid.UUID, virtual_machine_name: str) -> VirtualMachineDetails:
+        node = await self._get_node_or_raise(node_id)
+        return VirtualMachineDetails.model_validate(
+            await self.node_repository.start_virtual_machine(node, virtual_machine_name)
+        )
+
+    async def stop_virtual_machine(self, node_id: uuid.UUID, virtual_machine_name: str) -> VirtualMachineDetails:
+        node = await self._get_node_or_raise(node_id)
+        return VirtualMachineDetails.model_validate(
+            await self.node_repository.stop_virtual_machine(node, virtual_machine_name)
+        )
+
+    async def delete_virtual_machine(self, node_id: uuid.UUID, virtual_machine_name: str) -> None:
+        node = await self._get_node_or_raise(node_id)
+        await self.node_repository.delete_virtual_machine(node, virtual_machine_name)
+
+    async def get_virtual_machine(self, node_id: uuid.UUID, virtual_machine_name: str) -> VirtualMachineDetails:
+        node = await self._get_node_or_raise(node_id)
+        response = await self.node_repository.get_virtual_machine(node, virtual_machine_name)
+        if response is None:
+            return VirtualMachineDetails(name=virtual_machine_name, state=VirtualMachineState.NOT_FOUND)
+        return VirtualMachineDetails.model_validate(response)
+
+    # ── Rules shared by the methods above ────────────────────────────────────
+
+    @staticmethod
+    def _has_recent_heartbeat(node: Node) -> bool:
+        return node.last_heartbeat_at is not None and datetime.now(UTC) - node.last_heartbeat_at < HEARTBEAT_TIMEOUT
+
+    @staticmethod
+    def _free_cpu_cores(node: Node) -> int:
+        return node.total_cpu_cores - node.reserved_cpu_cores - node.allocated_cpu_cores
+
+    @staticmethod
+    def _free_memory_in_gigabytes(node: Node) -> int:
+        return node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes - node.allocated_memory_in_gigabytes
+
+    @staticmethod
+    def _free_disk_in_gigabytes(node: Node) -> int:
+        return node.total_disk_in_gigabytes - node.reserved_disk_in_gigabytes - node.allocated_disk_in_gigabytes
+
+    def _fits(self, node: Node, size: CapacityRequest) -> bool:
+        return (
+            self._free_cpu_cores(node) >= size.cpu_cores
+            and self._free_memory_in_gigabytes(node) >= size.memory_in_gigabytes
+            and self._free_disk_in_gigabytes(node) >= size.disk_in_gigabytes
+        )
+
+    async def _get_node_or_raise(self, node_id: uuid.UUID) -> Node:
+        node = await self.node_repository.get_node_by_id(node_id)
+        if node is None:
+            raise NotFoundError("Node not found.")
+        return node
+
+    def _to_response(self, node: Node) -> NodeResponse:
+        status = NodeStatus(node.status)
+        # The stored status says "online" until the next change; a missing heartbeat overrides it.
+        if status == NodeStatus.ONLINE and not self._has_recent_heartbeat(node):
+            status = NodeStatus.OFFLINE
+        return NodeResponse(
+            id=node.id,
+            name=node.name,
+            agent_url=node.agent_url,
+            public_address=node.public_address,
+            status=status,
+            total_cpu_cores=node.total_cpu_cores,
+            total_memory_in_gigabytes=node.total_memory_in_gigabytes,
+            total_disk_in_gigabytes=node.total_disk_in_gigabytes,
+            reserved_cpu_cores=node.reserved_cpu_cores,
+            reserved_memory_in_gigabytes=node.reserved_memory_in_gigabytes,
+            reserved_disk_in_gigabytes=node.reserved_disk_in_gigabytes,
+            allocated_cpu_cores=node.allocated_cpu_cores,
+            allocated_memory_in_gigabytes=node.allocated_memory_in_gigabytes,
+            allocated_disk_in_gigabytes=node.allocated_disk_in_gigabytes,
+            free_cpu_cores=max(0, self._free_cpu_cores(node)),
+            free_memory_in_gigabytes=max(0, self._free_memory_in_gigabytes(node)),
+            free_disk_in_gigabytes=max(0, self._free_disk_in_gigabytes(node)),
+            agent_version=node.agent_version,
+            last_heartbeat_at=node.last_heartbeat_at,
+            created_at=node.created_at,
+        )

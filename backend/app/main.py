@@ -1,0 +1,31 @@
+"""FastAPI application: registers every module's router and the error handlers."""
+
+from fastapi import FastAPI
+
+from app.core.errors import register_error_handlers
+from app.modules.auth.router import router as auth_router
+from app.modules.instances.router import router as instances_router
+from app.modules.nodes.router import router as nodes_router
+from app.modules.roles.router import router as roles_router
+from app.modules.ssh_keys.router import router as ssh_keys_router
+from app.modules.users.router import router as users_router
+
+app = FastAPI(
+    title="Trinity",
+    docs_url="/api/docs",
+    openapi_url="/api/openapi.json",
+)
+
+register_error_handlers(app)
+
+app.include_router(auth_router)
+app.include_router(users_router)
+app.include_router(roles_router)
+app.include_router(ssh_keys_router)
+app.include_router(instances_router)
+app.include_router(nodes_router)
+
+
+@app.get("/api/health", tags=["health"])
+async def health() -> dict[str, str]:
+    return {"status": "ok"}

@@ -1,0 +1,84 @@
+"""Celery application: the entry point for background jobs, as app/main.py is for HTTP requests.
+
+Each job only builds the service it needs and calls one of its methods; the logic stays in the module.
+Run with: celery --app app.worker:celery_app worker
+"""
+
+import asyncio
+import uuid
+from collections.abc import Awaitable, Callable
+
+from celery import Celery
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.configuration import get_settings
+from app.core.database import background_session_factory
+from app.modules.auth.dependencies import get_auth_repository, get_auth_service
+from app.modules.instances.dependencies import get_instance_repository, get_instance_service
+from app.modules.instances.service import (
+    CREATE_INSTANCE_JOB,
+    DELETE_INSTANCE_JOB,
+    START_INSTANCE_JOB,
+    STOP_INSTANCE_JOB,
+    InstanceService,
+)
+from app.modules.nodes.dependencies import get_node_repository, get_node_service
+from app.modules.roles.dependencies import get_role_repository, get_role_service
+from app.modules.ssh_keys.dependencies import get_ssh_key_repository, get_ssh_key_service
+from app.modules.users.dependencies import get_user_repository, get_user_service
+
+settings = get_settings()
+
+celery_app = Celery("trinity", broker=settings.redis_url, backend=settings.redis_url)
+celery_app.conf.update(
+    # A job is removed from the queue only after it finished, so a worker crash does not lose it.
+    task_acks_late=True,
+    # Jobs can take many minutes; a worker takes one at a time so others are not stuck behind it.
+    worker_prefetch_multiplier=1,
+)
+
+
+def build_instance_service(database_session: AsyncSession) -> InstanceService:
+    """The same wiring FastAPI does for a request, done by hand for a background job."""
+    role_service = get_role_service(get_role_repository(database_session))
+    auth_service = get_auth_service(get_auth_repository(settings), settings)
+    user_service = get_user_service(get_user_repository(database_session), role_service, auth_service)
+    return get_instance_service(
+        get_instance_repository(database_session),
+        get_node_service(get_node_repository(database_session)),
+        get_ssh_key_service(get_ssh_key_repository(database_session)),
+        user_service,
+        role_service,
+        settings,
+    )
+
+
+def run_instance_job(
+    job: Callable[[InstanceService, uuid.UUID], Awaitable[None]], instance_id: str
+) -> None:
+    async def run() -> None:
+        async with background_session_factory() as database_session:
+            await job(build_instance_service(database_session), uuid.UUID(instance_id))
+            await database_session.commit()
+
+    asyncio.run(run())
+
+
+@celery_app.task(name=CREATE_INSTANCE_JOB)
+def create_instance(instance_id: str) -> None:
+    run_instance_job(InstanceService.run_create_job, instance_id)
+
+
+@celery_app.task(name=START_INSTANCE_JOB)
+def start_instance(instance_id: str) -> None:
+    run_instance_job(InstanceService.run_start_job, instance_id)
+
+
+@celery_app.task(name=STOP_INSTANCE_JOB)
+def stop_instance(instance_id: str) -> None:
+    run_instance_job(InstanceService.run_stop_job, instance_id)
+
+
+@celery_app.task(name=DELETE_INSTANCE_JOB)
+def delete_instance(instance_id: str) -> None:
+    run_instance_job(InstanceService.run_delete_job, instance_id)

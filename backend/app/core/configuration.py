@@ -1,0 +1,29 @@
+"""Settings read from environment variables (see deploy/docker-compose.yml and deploy/.env.example)."""
+
+from functools import lru_cache
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+
+    database_url: str
+    redis_url: str
+    supabase_auth_url: str
+    supabase_jwt_secret: str
+    supabase_service_role_key: str
+    site_url: str
+
+    # The restricted account on each Mac that ssh passes through to reach a VM (ssh -J).
+    ssh_jump_username: str = "trinity-jump"
+
+    @property
+    def async_database_url(self) -> str:
+        """The same database url, with the asyncpg driver that SQLAlchemy needs for async sessions."""
+        return self.database_url.replace("postgresql://", "postgresql+asyncpg://", 1)
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
