@@ -8,23 +8,38 @@ import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { useHasPermission } from "@/features/profile/profile-hooks"
+import { useUsers } from "@/features/users/user-hooks"
 
-import { useMyInstances } from "../instance-hooks"
+import { useEveryonesInstances, useMyInstances } from "../instance-hooks"
 import type { Instance } from "../instance-types"
 import { CreateInstanceDialog } from "./create-instance-dialog"
 import { COLUMN_VISIBILITY, InstanceRow } from "./instance-row"
 
-function matchesSearch(instance: Instance, searchText: string): boolean {
+type ListScope = "mine" | "everyone"
+
+function matchesSearch(instance: Instance, searchText: string, ownerName: string): boolean {
   const search = searchText.trim().toLowerCase()
-  return [instance.name, instance.status, instance.node_name ?? "", instance.image_name].some((value) =>
+  return [instance.name, instance.status, instance.node_name ?? "", instance.image_name, ownerName].some((value) =>
     value.toLowerCase().includes(search)
   )
 }
 
-/** All my instances in one full-width list, with search and the Create button above it. */
+/**
+ * My instances in one full-width list, with search and the Create button above it.
+ * People with instances.view_all can switch to everyone's instances, with an Owner column.
+ */
 export function InstanceTable() {
-  const { data: instances, isPending, error } = useMyInstances()
+  const canViewAllInstances = useHasPermission("instances.view_all")
+  const [listScope, setListScope] = useState<ListScope>("mine")
   const [searchText, setSearchText] = useState("")
+  const showsEveryone = canViewAllInstances && listScope === "everyone"
+
+  const myInstances = useMyInstances()
+  const everyonesInstances = useEveryonesInstances(showsEveryone)
+  const { data: users = [] } = useUsers()
+  const { data: instances, isPending, error } = showsEveryone ? everyonesInstances : myInstances
 
   if (isPending) {
     return <Skeleton className="h-64 w-full rounded-xl" />
@@ -34,7 +49,7 @@ export function InstanceTable() {
   }
 
   const visibleInstances = instances.filter((instance) => instance.status !== "deleted")
-  if (visibleInstances.length === 0) {
+  if (visibleInstances.length === 0 && !canViewAllInstances) {
     return (
       <EmptyState
         icon={ServerIcon}
@@ -45,11 +60,23 @@ export function InstanceTable() {
     )
   }
 
-  const matchingInstances = visibleInstances.filter((instance) => matchesSearch(instance, searchText))
+  const userNames = new Map(users.map((user) => [user.id, user.full_name]))
+  const ownerNameOf = (instance: Instance) => userNames.get(instance.owner_user_id) ?? "Unknown"
+  const matchingInstances = visibleInstances.filter((instance) =>
+    matchesSearch(instance, searchText, showsEveryone ? ownerNameOf(instance) : "")
+  )
 
   return (
     <Card className="gap-0 py-0">
       <div className="flex flex-wrap items-center gap-3 border-b p-4">
+        {canViewAllInstances ? (
+          <Tabs value={listScope} onValueChange={(value) => setListScope(value as ListScope)}>
+            <TabsList>
+              <TabsTrigger value="mine">Mine</TabsTrigger>
+              <TabsTrigger value="everyone">Everyone</TabsTrigger>
+            </TabsList>
+          </Tabs>
+        ) : null}
         <span className="mr-auto text-sm font-medium">
           {visibleInstances.length} {visibleInstances.length === 1 ? "instance" : "instances"}
         </span>
@@ -65,7 +92,12 @@ export function InstanceTable() {
         </div>
         <CreateInstanceDialog />
       </div>
-      {matchingInstances.length === 0 ? (
+      {visibleInstances.length === 0 ? (
+        <div className="flex flex-col items-center gap-2 p-10 text-center text-sm text-muted-foreground">
+          <ServerIcon className="size-6" />
+          {showsEveryone ? "Nobody has an instance yet." : "You have no instances yet."}
+        </div>
+      ) : matchingInstances.length === 0 ? (
         <div className="flex flex-col items-center gap-2 p-10 text-center text-sm text-muted-foreground">
           <SearchXIcon className="size-6" />
           No instance matches &ldquo;{searchText}&rdquo;.
@@ -75,6 +107,7 @@ export function InstanceTable() {
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="pl-4">Name</TableHead>
+              {showsEveryone ? <TableHead className={COLUMN_VISIBILITY.owner}>Owner</TableHead> : null}
               <TableHead>Status</TableHead>
               <TableHead className={COLUMN_VISIBILITY.size}>Size</TableHead>
               <TableHead className={COLUMN_VISIBILITY.node}>Mac</TableHead>
@@ -87,7 +120,11 @@ export function InstanceTable() {
           </TableHeader>
           <TableBody>
             {matchingInstances.map((instance) => (
-              <InstanceRow key={instance.id} instance={instance} />
+              <InstanceRow
+                key={instance.id}
+                instance={instance}
+                ownerName={showsEveryone ? ownerNameOf(instance) : undefined}
+              />
             ))}
           </TableBody>
         </Table>

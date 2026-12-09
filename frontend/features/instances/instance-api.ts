@@ -10,6 +10,11 @@ export function fetchMyInstances(): Promise<Instance[]> {
   return callBackend<Instance[]>("/api/instances")
 }
 
+/** Everyone's instances; the backend allows it only with instances.view_all. */
+export function fetchEveryonesInstances(): Promise<Instance[]> {
+  return callBackend<Instance[]>("/api/instances?everyone=true")
+}
+
 export function createInstance(request: InstanceCreateRequest): Promise<Instance> {
   return callBackend<Instance>("/api/instances", { method: "POST", body: request })
 }

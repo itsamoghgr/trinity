@@ -14,6 +14,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { TableCell, TableRow } from "@/components/ui/table"
+import { useHasPermission, useMyProfile } from "@/features/profile/profile-hooks"
 
 import { useStartInstance, useStopInstance } from "../instance-hooks"
 import type { Instance } from "../instance-types"
@@ -27,6 +28,7 @@ export const COLUMN_VISIBILITY = {
   size: "hidden md:table-cell",
   expires: "hidden lg:table-cell",
   node: "hidden xl:table-cell",
+  owner: "hidden sm:table-cell",
 }
 
 function describeExpiry(expiresAt: string | null): string {
@@ -40,14 +42,25 @@ function describeExpiry(expiresAt: string | null): string {
   return new Intl.RelativeTimeFormat(undefined, { numeric: "auto" }).format(daysLeft, "day")
 }
 
-export function InstanceRow({ instance }: { instance: Instance }) {
+type InstanceRowProps = {
+  instance: Instance
+  /** When listing everyone's instances: who owns this one. Leave out to hide the Owner column. */
+  ownerName?: string
+}
+
+export function InstanceRow({ instance, ownerName }: InstanceRowProps) {
+  const { data: myProfile } = useMyProfile()
+  const canManageAllInstances = useHasPermission("instances.manage_all")
   const [isDeleteOpen, setIsDeleteOpen] = useState(false)
   const startInstance = useStartInstance()
   const stopInstance = useStopInstance()
 
-  const canStart = instance.status === "stopped" || instance.status === "failed"
-  const canStop = instance.status === "running"
-  const canDelete = instance.status !== "deleting" && instance.status !== "deleted"
+  const showsOwner = ownerName !== undefined
+  // The backend allows changing an instance to its owner, or to anyone with instances.manage_all.
+  const mayChange = instance.owner_user_id === myProfile?.id || canManageAllInstances
+  const canStart = mayChange && (instance.status === "stopped" || instance.status === "failed")
+  const canStop = mayChange && instance.status === "running"
+  const canDelete = mayChange && instance.status !== "deleting" && instance.status !== "deleted"
   const showsFailure = instance.status === "failed" && instance.failure_message !== null
 
   function runAction(action: typeof startInstance, doneMessage: string) {
@@ -61,6 +74,9 @@ export function InstanceRow({ instance }: { instance: Instance }) {
     <>
       <TableRow className={showsFailure ? "border-b-0" : undefined}>
         <TableCell className="pl-4 font-mono font-medium">{instance.name}</TableCell>
+        {showsOwner ? (
+          <TableCell className={`${COLUMN_VISIBILITY.owner} text-muted-foreground`}>{ownerName}</TableCell>
+        ) : null}
         <TableCell>
           <InstanceStatusBadge status={instance.status} />
         </TableCell>
@@ -117,7 +133,7 @@ export function InstanceRow({ instance }: { instance: Instance }) {
       </TableRow>
       {showsFailure ? (
         <TableRow className="hover:bg-transparent">
-          <TableCell colSpan={7} className="pt-0">
+          <TableCell colSpan={showsOwner ? 8 : 7} className="pt-0">
             <div className="flex items-start gap-2 text-xs text-destructive">
               <CircleAlertIcon className="mt-px size-3.5 shrink-0" />
               <span className="whitespace-normal">{instance.failure_message}</span>
