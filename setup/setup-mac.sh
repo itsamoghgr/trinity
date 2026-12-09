@@ -163,10 +163,14 @@ EOF
     launchctl bootstrap "gui/$(id -u)" "$plist_file"
 }
 
+# Newer models do not say "MacBook" in hw.model, so a laptop is recognised by its battery.
+is_laptop() {
+    pmset -g batt | grep -q InternalBattery
+}
+
 keep_this_mac_awake() {
     step "Keeping this Mac awake and starting it again after a power cut (asks for your password)"
-    # Newer models do not say "MacBook" in hw.model, so a laptop is recognised by its battery.
-    if pmset -g batt | grep -q InternalBattery; then
+    if is_laptop; then
         note "This is a laptop (a test setup), so its sleep settings are left as they are."
         return
     fi
@@ -214,11 +218,16 @@ set_up_core() {
     install_tools
 
     step "Choosing the network"
-    local network_interface network_option
+    local network_interface network_option suggested_network="en0"
     note "On the Mac Studio: en0 (Ethernet). trinity-core then joins the office network directly (bridged),"
     note "so browsers and the other Macs reach it."
-    note "Testing on one Mac (a laptop): type nat. Only this Mac can then reach trinity-core."
-    network_interface="$(ask "Network interface to bridge to, or nat" "en0")"
+    note "Testing on one Mac (a laptop): nat. Only this Mac can then reach trinity-core."
+    # Laptops are on Wi-Fi, where bridging usually fails, so they suggest nat. Press Enter to accept.
+    if is_laptop; then
+        suggested_network="nat"
+        note "This is a laptop, so nat is suggested."
+    fi
+    network_interface="$(ask "Network interface to bridge to, or nat" "$suggested_network")"
     if [ "$network_interface" = "nat" ]; then
         network_option=""
     else
