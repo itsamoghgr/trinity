@@ -197,8 +197,9 @@ function CreateInstanceForm({ onDone }: { onDone: () => void }) {
 
       {sshKeys && sshKeys.length > 1 ? (
         <div className="flex flex-col gap-2">
-          <Label>SSH keys that may log in</Label>
+          <Label htmlFor="instance-ssh-keys">SSH keys that may log in</Label>
           <InstanceSshKeyPicker
+            id="instance-ssh-keys"
             sshKeys={sshKeys}
             chosenSshKeyIds={chosenSshKeyIds}
             onChange={setPickedSshKeyIds}

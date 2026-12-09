@@ -391,7 +391,7 @@ function OwnSshKeysCard({ instance }: { instance: Instance }) {
         {savedSshKeyIds.length === 0 && !hasChanges ? (
           <div className="flex items-start gap-2 rounded-lg bg-amber-500/10 p-3 text-sm text-amber-800 dark:text-amber-300">
             <TriangleAlertIcon className="mt-0.5 size-4 shrink-0" />
-            <p>No key of yours may log in, so you cannot connect. Tick one and save.</p>
+            <p>No key of yours may log in, so you cannot connect. Choose one and save.</p>
           </div>
         ) : null}
         {isPending ? (
