@@ -11,6 +11,7 @@
 # ── Settings a script may change before start_script ────────────────────────
 
 total_steps=0                 # "Step 3 of total_steps"
+dry_run_supported=0           # set to 1 in a script whose changes all go through run(), so --dry-run is safe
 rerun_hint="Running the script again is safe: what is already done is skipped."
 
 # ── State ────────────────────────────────────────────────────────────────────
@@ -28,10 +29,13 @@ admin_rights_keeper_pid=""
 spinner_is_showing=0
 last_failed_command=""
 failure_is_warning=0          # set by try(): a failing command is shown as a warning, not an error
+answer_is_private=0           # set by ask_private(): the answer is not written to the log
 
 # ── Terminal: colours and symbols ────────────────────────────────────────────
 
-if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+# TRINITY_FORCE_TERMINAL=1: a script run by another one (inside trinity-core, through tart exec) has no
+# terminal of its own, but its output ends up on the first script's terminal.
+if { [ -t 1 ] || [ "${TRINITY_FORCE_TERMINAL:-0}" = "1" ]; } && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
     screen_is_terminal=1
     style_bold=$'\033[1m'
     style_dim=$'\033[2m'
@@ -89,7 +93,12 @@ open_log_file() {
     } >>"$log_file"
 }
 
+# TRINITY_VERSION: set by setup-mac.sh for the script it runs inside trinity-core, whose copy has no git history.
 trinity_version() {
+    if [ -n "${TRINITY_VERSION:-}" ]; then
+        printf '%s' "$TRINITY_VERSION"
+        return
+    fi
     local trinity_folder
     trinity_folder="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
     if [ -f "$HOME/.trinity/installed-version" ]; then
@@ -302,6 +311,27 @@ try() {
     return "$exit_status"
 }
 
+# run_in_view "What it does" command arguments…  For a command whose own output people should see as it
+# happens (a download with its progress, an installer that asks questions, another setup script): the
+# output stays on the screen instead of going to the log; the log gets the command, how long and how it ended.
+run_in_view() {
+    local description="$1" started_at=$SECONDS exit_status=0
+    shift
+    log_line "  \$ $* (output on screen only)"
+    printf '    %s%s%s %s\n' "$style_red" "$symbol_arrow" "$style_reset" "$description"
+    "$@" || exit_status=$?
+    local took_text="$style_dim($(format_duration $((SECONDS - started_at))))$style_reset"
+    if [ "$exit_status" -eq 0 ]; then
+        printf '    %s%s%s %s %s\n' "$style_green" "$symbol_done" "$style_reset" "$description" "$took_text"
+        log_line " ok $description"
+    else
+        printf '    %s%s %s%s\n' "$style_red$style_bold" "$symbol_error" "$description" "$style_reset" >&2
+        log_line "FAILED ($exit_status) $description"
+        last_failed_command="$description"
+    fi
+    return "$exit_status"
+}
+
 # wait_until "What it waits for" seconds command arguments…
 # Runs the command every 2 seconds until it succeeds, with a spinner and the time so far.
 # Returns 1 when it has not succeeded within the given seconds.
@@ -342,7 +372,7 @@ ask() {
         answer="${!variable_name}"
         printf '    %s%s%s %s %s%s%s\n' "$style_red" "$symbol_question" "$style_reset" "$question" \
             "$style_bold" "$answer" "$style_reset" >&2
-        log_line "  ? $question → $answer (from $variable_name)"
+        log_line "  ? $question → $(loggable_answer "$answer") (from $variable_name)"
         printf '%s' "$answer"
         return 0
     fi
@@ -354,7 +384,7 @@ ask() {
         fi
         printf '    %s%s%s %s %s%s%s\n' "$style_red" "$symbol_question" "$style_reset" "$question" \
             "$style_bold" "$default" "$style_reset" >&2
-        log_line "  ? $question → $default (default, --yes)"
+        log_line "  ? $question → $(loggable_answer "$default") (default, --yes)"
         printf '%s' "$default"
         return 0
     fi
@@ -362,8 +392,19 @@ ask() {
     [ -z "$default" ] || prompt="$prompt $style_dim[$default]$style_reset"
     read -r -p "$prompt: " answer || true
     answer="${answer:-$default}"
-    log_line "  ? $question → $answer"
+    log_line "  ? $question → $(loggable_answer "$answer")"
     printf '%s' "$answer"
+}
+
+loggable_answer() {
+    if [ "$answer_is_private" -eq 1 ] && [ -n "$1" ]; then printf '(not logged)'; else printf '%s' "${1:-(empty)}"; fi
+}
+
+# answer="$(ask_private "Question" "default" [ENVIRONMENT_VARIABLE])"  Like ask, shown while typing (it is
+# copied in, such as a join code) but never written to the log.
+ask_private() {
+    answer_is_private=1
+    ask "$@"
 }
 
 # ask_yes_or_no "Question" "yes|no" [ENVIRONMENT_VARIABLE]  → succeeds for yes.
@@ -424,7 +465,10 @@ handle_common_option() {
     case "$1" in
         -h | --help) show_usage; exit 0 ;;
         -y | --yes) assume_yes=1 ;;
-        --dry-run) dry_run=1 ;;
+        --dry-run)
+            [ "$dry_run_supported" -eq 1 ] || reject_arguments "This script has no --dry-run: its steps depend on each other."
+            dry_run=1
+            ;;
         *) return 1 ;;
     esac
 }
@@ -500,7 +544,12 @@ start_script() {
     trap on_interrupt INT TERM
     set -o errtrace
     trap on_error ERR
-    banner "$title" "$description"
+    # Run by another setup script (TRINITY_NESTED=1): that one already showed the banner.
+    if [ "${TRINITY_NESTED:-0}" = "1" ]; then
+        printf '    %s%s%s\n' "$style_dim" "Log inside: $(short_path "$log_file")" "$style_reset"
+    else
+        banner "$title" "$description"
+    fi
     [ "$dry_run" -eq 0 ] || warn "Dry run: nothing is changed, the script only says what it would do."
     [ "$assume_yes" -eq 0 ] || note "${style_dim}Answering every question with its default (--yes or no terminal).$style_reset"
 }

@@ -307,6 +307,7 @@ print_summary() {
 # ── Start ────────────────────────────────────────────────────────────────────
 
 total_steps=8
+dry_run_supported=1
 start_script "setup-mac-server" "Mac server settings" "Turns this Mac into an always-on server for Trinity." "$@"
 
 check_this_mac
