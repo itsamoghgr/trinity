@@ -225,10 +225,10 @@ reload_launch_agent() {
         wait_until "Stopping the old $label" 120 launch_agent_is_gone "$label" \
             || fail "$label did not stop within 2 minutes. See: launchctl print gui/$(id -u)/$label"
     fi
-    run "Starting $label" load_launch_agent "$plist_file" \
-        || fail "macOS would not start $label.
+    failure_message="macOS would not start $label.
 Over ssh, make sure this user is also logged in at the Mac itself
-(setup-mac-server.sh turns on automatic login), then run the script again."
+(setup-mac-server.sh turns on automatic login), then run the script again." \
+        run "Starting $label" load_launch_agent "$plist_file"
 }
 
 # Writes a launchd agent that starts at login and is restarted whenever it stops, then makes sure it runs.
@@ -394,15 +394,15 @@ See $(short_path "$log_folder/core-vm.log")."
     note "The first time this builds the portal and backend, which takes 10 minutes or more."
     local nested_options=()
     [ "$assume_yes" -eq 0 ] || nested_options+=(--yes)
-    run_in_view "Installing the services inside $core_virtual_machine_name" \
+    failure_message="The services did not start inside $core_virtual_machine_name.
+The lines above say why. Its own log is in /root/.trinity/logs/setup/ inside the VM:
+tart exec $core_virtual_machine_name sudo ls /root/.trinity/logs/setup/" \
+        run_in_view "Installing the services inside $core_virtual_machine_name" \
         tart exec "$core_virtual_machine_name" sudo env \
             TRINITY_NESTED=1 TRINITY_FORCE_TERMINAL="$screen_is_terminal" TRINITY_VERSION="$(trinity_version)" \
             LANG=C.UTF-8 TERM="${TERM:-dumb}" \
             bash /opt/trinity/setup/setup-core-services.sh --site-url "http://$core_ip_address" \
-            ${nested_options[@]+"${nested_options[@]}"} \
-        || fail "The services did not start inside $core_virtual_machine_name.
-The lines above say why. Its own log is in /root/.trinity/logs/setup/ inside the VM:
-tart exec $core_virtual_machine_name sudo ls /root/.trinity/logs/setup/"
+            ${nested_options[@]+"${nested_options[@]}"}
 
     printf 'http://%s\n' "$core_ip_address" >"$core_address_file"
     local join_code
@@ -773,6 +773,10 @@ EOF
     sudo chmod 644 "$jump_sshd_settings"
 }
 
+remove_jump_sshd_settings() {
+    sudo rm -f "$jump_sshd_settings"
+}
+
 # The rules must be valid, and apply to the jump account only, never to anyone else who uses ssh on this Mac.
 jump_rules_apply_only_to_jump_account() {
     sudo sshd -t || { echo "sshd rejected the settings."; return 1; }
@@ -802,16 +806,15 @@ set_up_jump_account() {
     grep -q "^Include /etc/ssh/sshd_config.d/\*" /etc/ssh/sshd_config \
         || warn "/etc/ssh/sshd_config does not include sshd_config.d; add: Include /etc/ssh/sshd_config.d/*"
     run "Writing its ssh rules and keys command" write_jump_files "$backend_url" "$node_id" "$agent_token"
-    if ! run "Checking the ssh rules apply to $jump_username only" jump_rules_apply_only_to_jump_account; then
-        sudo rm -f "$jump_sshd_settings"
-        fail "The $jump_username ssh rules did not check out, so they were removed again."
-    fi
+    on_failure=remove_jump_sshd_settings \
+        failure_message="The $jump_username ssh rules did not check out, so they were removed again." \
+        run "Checking the ssh rules apply to $jump_username only" jump_rules_apply_only_to_jump_account
 
     if sudo systemsetup -getremotelogin 2>/dev/null | grep "On" >/dev/null; then
         success "Remote Login is on"
     else
-        try "Turning on Remote Login" sudo systemsetup -setremotelogin on \
-            || warn "Turn on Remote Login by hand: System Settings › General › Sharing › Remote Login."
+        failure_message="Turn on Remote Login by hand: System Settings › General › Sharing › Remote Login." \
+            try "Turning on Remote Login" sudo systemsetup -setremotelogin on
     fi
 }
 
@@ -840,11 +843,10 @@ remove_jump_account() {
     note "It was left from an earlier setup, when instances on this Mac were private."
     # The account goes first, so it never exists without the ssh rules that limit it.
     if id "$jump_username" >/dev/null 2>&1; then
-        if ! try "Removing the $jump_username account" delete_jump_account; then
-            warn "Its ssh rules stay in place, so the account stays limited. Remove it by hand:
-sudo sysadminctl -deleteUser $jump_username"
-            return
-        fi
+        failure_message="Its ssh rules stay in place, so the account stays limited. Remove it by hand:
+sudo sysadminctl -deleteUser $jump_username" \
+            try "Removing the $jump_username account" delete_jump_account
+        [ "$try_succeeded" -eq 1 ] || return 0
     fi
     run "Removing its ssh rules and keys command" remove_jump_files
 }

@@ -115,8 +115,8 @@ fetch_versions() {
     # Fetching changes nothing that is installed, and a dry run needs the versions too: "local" makes
     # run() see dry_run=0 here only.
     local dry_run=0
-    run "Fetching the versions from GitHub" git_in_trinity fetch --quiet --tags --force origin \
-        || fail "Could not reach GitHub. Check the internet connection, then run this again."
+    failure_message="Could not reach GitHub. Check the internet connection, then run this again." \
+        run "Fetching the versions from GitHub" git_in_trinity fetch --quiet --tags --force origin
 }
 
 list_versions() {

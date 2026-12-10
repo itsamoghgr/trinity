@@ -131,8 +131,7 @@ check_what_would_be_released() {
 $(git_in_trinity status --short)"
     # Fetching changes nothing here, and a dry run needs to compare with GitHub too.
     local dry_run=0
-    run "Getting main and the versions from GitHub" git_in_trinity fetch --quiet --tags origin \
-        || fail "Could not reach GitHub."
+    failure_message="Could not reach GitHub." run "Getting main and the versions from GitHub" git_in_trinity fetch --quiet --tags origin
     [ "$(git_in_trinity rev-parse HEAD)" = "$(git_in_trinity rev-parse origin/main)" ] \
         || fail "main here and main on GitHub differ. Push (or pull) first: git push origin main"
     success "main is committed and the same as on GitHub"
@@ -198,14 +197,14 @@ run_the_checks() {
         warn "Skipped (--skip-checks)."
         return
     fi
-    run "Backend tests" run_backend_tests || fail "The backend tests failed, so no version was made."
-    run "Portal types" check_portal_types || fail "The portal's types are wrong, so no version was made."
-    run "Portal lint" check_portal_lint || fail "The portal's lint failed, so no version was made."
-    run "Setup scripts parse with macOS's bash 3.2" check_setup_scripts_parse \
-        || fail "A setup script does not parse, so no version was made."
+    failure_message="The backend tests failed, so no version was made." run "Backend tests" run_backend_tests
+    failure_message="The portal's types are wrong, so no version was made." run "Portal types" check_portal_types
+    failure_message="The portal's lint failed, so no version was made." run "Portal lint" check_portal_lint
+    failure_message="A setup script does not parse, so no version was made." \
+        run "Setup scripts parse with macOS's bash 3.2" check_setup_scripts_parse
     if command -v shellcheck >/dev/null; then
-        run "Setup scripts pass shellcheck" check_setup_scripts_with_shellcheck \
-            || fail "shellcheck found problems in the setup scripts, so no version was made."
+        failure_message="shellcheck found problems in the setup scripts, so no version was made." \
+            run "Setup scripts pass shellcheck" check_setup_scripts_with_shellcheck
     else
         warn "shellcheck is not installed, so the setup scripts were only checked for parsing (brew install shellcheck)."
     fi
@@ -221,15 +220,14 @@ make_version() {
     summary_end
     ask_yes_or_no "Make $tag and push it to GitHub?" "yes" || fail "Nothing was made."
 
-    run "Writing $version into the backend" set_python_project_version "$trinity_folder/backend" trinity-backend "$version" \
-        || put_version_files_back
-    run "Writing $version into the node-agent" set_python_project_version "$trinity_folder/node-agent" trinity-node-agent "$version" \
-        || put_version_files_back
-    run "Writing $version into the portal" \
-        sh -c 'cd "$1" && npm version "$2" --no-git-tag-version --allow-same-version' sh "$trinity_folder/frontend" "$version" \
-        || put_version_files_back
-    run "Adding the release notes (Settings › About)" add_release_notes "$version" "$changes" || put_version_files_back
-    run "Committing \"Release $version\" and tagging $tag" commit_and_tag || put_version_files_back
+    on_failure=put_version_files_back \
+        run "Writing $version into the backend" set_python_project_version "$trinity_folder/backend" trinity-backend "$version"
+    on_failure=put_version_files_back \
+        run "Writing $version into the node-agent" set_python_project_version "$trinity_folder/node-agent" trinity-node-agent "$version"
+    on_failure=put_version_files_back run "Writing $version into the portal" \
+        sh -c 'cd "$1" && npm version "$2" --no-git-tag-version --allow-same-version' sh "$trinity_folder/frontend" "$version"
+    on_failure=put_version_files_back run "Adding the release notes (Settings › About)" add_release_notes "$version" "$changes"
+    on_failure=put_version_files_back run "Committing \"Release $version\" and tagging $tag" commit_and_tag
     [ "$dry_run" -eq 1 ] || rerun_hint="The release commit and $tag exist only here so far. Push them: git push origin main $tag"
 }
 
@@ -237,7 +235,12 @@ version_files=(backend/pyproject.toml backend/uv.lock node-agent/pyproject.toml 
     frontend/package.json frontend/package-lock.json frontend/release-notes.json)
 
 # A step of making the version failed: the files go back as they were, so nothing half-made stays behind.
+# The commit and tag are made last, so neither exists yet (a failed tag after the commit is undone too).
 put_version_files_back() {
+    if [ "$(git_in_trinity log -1 --format=%s)" = "Release $version" ]; then
+        git_in_trinity reset --quiet --hard HEAD~1
+    fi
+    git_in_trinity tag --delete "$tag" >/dev/null 2>&1 || true
     git_in_trinity reset --quiet -- "${version_files[@]}" 2>/dev/null || true
     git_in_trinity checkout --quiet -- "${version_files[@]}" 2>/dev/null || true
     fail "No version was made: the version numbers and release notes were put back as they were."

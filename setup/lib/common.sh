@@ -31,7 +31,6 @@ stopped_by_interrupt=0
 admin_rights_keeper_pid=""
 spinner_is_showing=0
 last_failed_command=""
-failure_is_warning=0          # set by try(): a failing command is shown as a warning, not an error
 answer_is_private=0           # set by ask_private(): the answer is not written to the log
 
 # ── Terminal: colours and symbols ────────────────────────────────────────────
@@ -254,70 +253,118 @@ stop_spinner() {
 }
 
 # ── Running commands ─────────────────────────────────────────────────────────
-
-# run "What it does" command arguments…
-# Runs the command with its output going to the log file, shows a spinner meanwhile, then ✓ or ✗.
-# On failure it shows the command's last lines and returns its exit status (so set -e stops the script,
-# unless the caller handles it: run … || warn …).
+#
+# Never call run or try as a condition (run … || …, if run …, run … && …). Bash then switches set -e off
+# inside the command for good, so a function that fails halfway goes on and reports success. Instead:
+#
+#   run "Doing X" command …                                  a failure stops the script, showing the output
+#   failure_message="What to do now" run "Doing X" …         …with this message
+#   on_failure=put_things_back run "Doing X" …               …after calling this function to clean up
+#   try "Doing X" command …                                  a failure is only a yellow warning…
+#   failure_message="Do it by hand: …" try "Doing X" …       …followed by this one
+#   if [ "$try_succeeded" -eq 1 ]; then …                    what try left behind
+#
+# A prefix such as failure_message="…" holds for that one call only.
 # Never pass a password as an argument: the command line goes to the log file.
-run() {
-    local description="$1"
-    shift
+
+try_succeeded=1
+
+# Stops with a clear message when run or try was called as a condition (see above). A subshell started
+# from inside a condition keeps set -e off, so its "false" does not end it.
+refuse_call_as_condition() {
+    local probe_status=0
+    ( false; exit 7 ) &
+    wait $! || probe_status=$?
+    if [ "$probe_status" -eq 7 ]; then
+        printf '\n%s%s Script error: %s "%s" was called as a condition (with ||, && or if).%s\n' \
+            "$style_red$style_bold" "$symbol_error" "$1" "$2" "$style_reset" >&2
+        printf '  Use failure_message=… or on_failure=… instead; see "Running commands" in setup/lib/common.sh.\n' >&2
+        log_line "SCRIPT ERROR: $1 \"$2\" called as a condition"
+        failure_reported=1
+        exit 70
+    fi
+}
+
+# Runs the command with a spinner and its output in the log, shows ✓, ✗ or ! (warning_only=1), and leaves
+# its exit status in command_exit_status. Called only by run and try.
+run_with_spinner() {
+    local warning_only="$1" description="$2"
+    shift 2
+    command_exit_status=0
     log_line "  \$ $*"
     if [ "$dry_run" -eq 1 ]; then
         printf '    %s%s skipped (dry run):%s %s\n' "$style_dim" "$symbol_arrow" "$style_reset" "$description"
         return 0
     fi
 
-    local output_file started_at=$SECONDS exit_status=0 command_pid
+    local output_file started_at=$SECONDS command_pid
     output_file="$(mktemp "${TMPDIR:-/tmp}/trinity-run.XXXXXX")"
+    # Started as a statement of its own, not inside a condition, so set -e holds inside the command.
     "$@" >"$output_file" 2>&1 </dev/null &
     command_pid=$!
     while kill -0 "$command_pid" 2>/dev/null; do
         show_spinner "$description" $((SECONDS - started_at))
         sleep 0.1
     done
-    wait "$command_pid" || exit_status=$?
+    wait "$command_pid" || command_exit_status=$?
     stop_spinner
 
     sed 's/^/     | /' "$output_file" >>"${log_file:-/dev/null}"
     local took=$((SECONDS - started_at)) took_text=""
     [ "$took" -lt 3 ] || took_text=" $style_dim($(format_duration "$took"))$style_reset"
-    if [ "$exit_status" -eq 0 ]; then
+    if [ "$command_exit_status" -eq 0 ]; then
         printf '    %s%s%s %s%s\n' "$style_green" "$symbol_done" "$style_reset" "$description" "$took_text"
         log_line " ok $description"
-    elif [ "$failure_is_warning" -eq 1 ]; then
+    elif [ "$warning_only" -eq 1 ]; then
         printf '    %s%s %s: did not work%s\n' "$style_yellow$style_bold" "$symbol_warning" "$description" "$style_reset"
         if [ -s "$output_file" ]; then
             tail -n 4 "$output_file" | sed "s/^/      $style_dim| /;s/\$/$style_reset/"
         fi
-        log_line "DID NOT WORK ($exit_status) $description"
+        log_line "DID NOT WORK ($command_exit_status) $description"
     else
         printf '    %s%s %s%s\n' "$style_red$style_bold" "$symbol_error" "$description" "$style_reset" >&2
         if [ -s "$output_file" ]; then
             tail -n 12 "$output_file" | sed "s/^/      $style_dim| /;s/\$/$style_reset/" >&2
         fi
-        log_line "FAILED ($exit_status) $description"
-        last_failed_command="$description"
+        log_line "FAILED ($command_exit_status) $description"
     fi
     rm -f "$output_file"
-    return "$exit_status"
 }
 
-# try "What it does" command arguments…  Like run, but a failure is a yellow warning, not an error.
-# Always follow it with what to do instead: try "Turning on X" … || warn "Turn it on by hand: …"
+# run "What it does" command arguments…  See "Running commands" above.
+run() {
+    refuse_call_as_condition run "$1"
+    run_with_spinner 0 "$@"
+    [ "$command_exit_status" -ne 0 ] || return 0
+    last_failed_command="$1"
+    if [ -n "${on_failure:-}" ]; then
+        local cleanup="$on_failure"
+        on_failure=""
+        "$cleanup"
+    fi
+    [ -z "${failure_message:-}" ] || fail "$failure_message"
+    exit "$command_exit_status"
+}
+
+# try "What it does" command arguments…  See "Running commands" above.
 try() {
-    local exit_status=0
-    failure_is_warning=1
-    run "$@" || exit_status=$?
-    failure_is_warning=0
-    return "$exit_status"
+    refuse_call_as_condition try "$1"
+    run_with_spinner 1 "$@"
+    if [ "$command_exit_status" -eq 0 ]; then
+        try_succeeded=1
+    else
+        try_succeeded=0
+        [ -z "${failure_message:-}" ] || warn "$failure_message"
+    fi
 }
 
-# run_in_view "What it does" command arguments…  For a command whose own output people should see as it
+# run_in_view "What it does" program arguments…  For a program whose own output people should see as it
 # happens (a download with its progress, an installer that asks questions, another setup script): the
 # output stays on the screen instead of going to the log; the log gets the command, how long and how it ended.
+# Only for programs, not functions of this script (it runs them in the foreground, inside a condition).
+# Like run, a failure stops the script; failure_message="…" and on_failure=… work the same way.
 run_in_view() {
+    refuse_call_as_condition run_in_view "$1"
     local description="$1" started_at=$SECONDS exit_status=0
     shift
     log_line "  \$ $* (output on screen only)"
@@ -327,12 +374,18 @@ run_in_view() {
     if [ "$exit_status" -eq 0 ]; then
         printf '    %s%s%s %s %s\n' "$style_green" "$symbol_done" "$style_reset" "$description" "$took_text"
         log_line " ok $description"
-    else
-        printf '    %s%s %s%s\n' "$style_red$style_bold" "$symbol_error" "$description" "$style_reset" >&2
-        log_line "FAILED ($exit_status) $description"
-        last_failed_command="$description"
+        return 0
     fi
-    return "$exit_status"
+    printf '    %s%s %s%s\n' "$style_red$style_bold" "$symbol_error" "$description" "$style_reset" >&2
+    log_line "FAILED ($exit_status) $description"
+    last_failed_command="$description"
+    if [ -n "${on_failure:-}" ]; then
+        local cleanup="$on_failure"
+        on_failure=""
+        "$cleanup"
+    fi
+    [ -z "${failure_message:-}" ] || fail "$failure_message"
+    exit "$exit_status"
 }
 
 # wait_until "What it waits for" seconds command arguments…

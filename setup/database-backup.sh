@@ -122,6 +122,10 @@ save_core_settings_to() {
     (umask 077; tart exec "$core_virtual_machine_name" sudo cat "$core_deploy_folder/.env" >"$1")
 }
 
+remove_unfinished_backup() {
+    rm -f "$made_backup_file"
+}
+
 # make_backup reason  Sets made_backup_file.
 make_backup() {
     local reason="$1" timestamp environment_file
@@ -134,14 +138,10 @@ make_backup() {
         chmod 700 "$backup_folder"
     fi
 
-    if ! run "Saving the database ($reason)" dump_database_to "$made_backup_file"; then
-        rm -f "$made_backup_file"
-        fail "The backup failed; nothing was saved."
-    fi
-    if ! run "Checking the backup can be read back" check_backup_can_be_read "$made_backup_file"; then
-        rm -f "$made_backup_file"
-        fail "The backup was written but cannot be read back, so it was removed."
-    fi
+    on_failure=remove_unfinished_backup failure_message="The backup failed; nothing was saved." \
+        run "Saving the database ($reason)" dump_database_to "$made_backup_file"
+    on_failure=remove_unfinished_backup failure_message="The backup was written but cannot be read back, so it was removed." \
+        run "Checking the backup can be read back" check_backup_can_be_read "$made_backup_file"
     run "Saving trinity-core's passwords and keys with it" save_core_settings_to "$environment_file"
     [ "$dry_run" -eq 1 ] || chmod 600 "$made_backup_file" "$environment_file"
     remove_old_backups
@@ -228,9 +228,9 @@ Instances created since then keep running on the Macs, but Trinity no longer kno
 
     step "Replacing the database"
     run "Removing the current database" drop_database
-    run "Restoring $(basename "$backup_file")" restore_database_from "$backup_file" \
-        || fail "The restore failed. The services are stopped.
-To get back to where you were: setup/database-backup.sh restore $(basename "$made_backup_file")"
+    failure_message="The restore failed. The services are stopped.
+To get back to where you were: setup/database-backup.sh restore $(basename "$made_backup_file")" \
+        run "Restoring $(basename "$backup_file")" restore_database_from "$backup_file"
 
     if [ "$leave_services_stopped" -eq 1 ]; then
         success "Restored. The services stay stopped until the update starts them."
@@ -307,8 +307,8 @@ schedule_nightly_backup() {
         launchctl bootout "gui/$(id -u)/$schedule_label" 2>/dev/null || true
         wait_until "Unloading the old schedule" 20 schedule_is_gone || true
     fi
-    run "Loading it into launchd" load_schedule "$plist_file" \
-        || fail "macOS would not load the nightly backup. Run this at the Mac itself (not over ssh) and try again."
+    failure_message="macOS would not load the nightly backup. Run this at the Mac itself (not over ssh) and try again." \
+        run "Loading it into launchd" load_schedule "$plist_file"
     note "Backups go to $(short_path "$backup_folder"); log: $(short_path "$log_folder/database-backup.log")"
 }
 

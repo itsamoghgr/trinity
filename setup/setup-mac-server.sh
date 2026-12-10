@@ -105,8 +105,8 @@ set_power() {
     run "Never sleeping, waking for network access, starting after a power failure" \
         sudo pmset -a sleep 0 displaysleep 10 disksleep 0 womp 1 autorestart 1
     run "No standby, Power Nap or Low Power Mode" turn_off_optional_power_saving
-    try "Restarting by itself when macOS freezes" sudo systemsetup -setrestartfreeze on \
-        || warn "Skipped: macOS may want Full Disk Access for Terminal to change it."
+    failure_message="Skipped: macOS may want Full Disk Access for Terminal to change it." \
+        try "Restarting by itself when macOS freezes" sudo systemsetup -setrestartfreeze on
     [ "$dry_run" -eq 1 ] \
         || note "${style_dim}Now: $(pmset -g | awk '$1 == "sleep" || $1 == "autorestart" || $1 == "womp" { printf "%s %s   ", $1, $2 }')$style_reset"
 }
@@ -171,9 +171,9 @@ set_remote_login() {
     if sudo systemsetup -getremotelogin 2>/dev/null | grep "On" >/dev/null; then
         success "Remote Login is already on"
     else
-        try "Turning on Remote Login" turn_on_remote_login \
-            || warn "Turn it on by hand: System Settings › General › Sharing › Remote Login.
-(macOS may want Full Disk Access for Terminal to do it from here.)"
+        failure_message="Turn it on by hand: System Settings › General › Sharing › Remote Login.
+(macOS may want Full Disk Access for Terminal to do it from here.)" \
+            try "Turning on Remote Login" turn_on_remote_login
     fi
     # When Remote Login is limited to some users, this group lists them. setup-mac.sh may add trinity-jump to it,
     # so this user is added too: otherwise the admin could lock themselves out of ssh.
@@ -203,11 +203,10 @@ set_screen_sharing() {
         note "Left off."
         return
     fi
-    if try "Turning on Screen Sharing" turn_on_screen_sharing; then
-        [ "$dry_run" -eq 1 ] \
-            || note "From another Mac: Finder › Go › Connect to Server › vnc://$(scutil --get LocalHostName).local"
-    else
-        warn "Turn it on by hand: System Settings › General › Sharing › Screen Sharing."
+    failure_message="Turn it on by hand: System Settings › General › Sharing › Screen Sharing." \
+        try "Turning on Screen Sharing" turn_on_screen_sharing
+    if [ "$try_succeeded" -eq 1 ] && [ "$dry_run" -eq 0 ]; then
+        note "From another Mac: Finder › Go › Connect to Server › vnc://$(scutil --get LocalHostName).local"
     fi
 }
 
@@ -222,8 +221,8 @@ set_time() {
         success "Network time is already on"
         return
     fi
-    try "Turning on network time" sudo systemsetup -setusingnetworktime on \
-        || warn "Turn it on by hand: System Settings › General › Date & Time › Set time automatically."
+    failure_message="Turn it on by hand: System Settings › General › Date & Time › Set time automatically." \
+        try "Turning on network time" sudo systemsetup -setusingnetworktime on
 }
 
 software_update_preferences=/Library/Preferences/com.apple.SoftwareUpdate
