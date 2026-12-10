@@ -1,6 +1,7 @@
 """HTTP endpoints for exo on this Mac. Endpoints only call InferenceEngineService.
 
-    GET  /inference-engine/status         whether exo runs here, and its id for this Mac
+    GET  /inference-engine/status         how exo is doing here, and its id for this Mac
+    POST /inference-engine/restart        restarts exo (the portal's Restart exo); unloads every model on it
     ANY  /inference-engine/exo/{path}     passed on to exo's own API on this Mac, answers streamed back
 """
 
@@ -22,6 +23,11 @@ InferenceEngineServiceDependency = Annotated[InferenceEngineService, Depends(get
 @router.get("/status", response_model=InferenceEngineStatusResponse)
 async def get_status(inference_engine_service: InferenceEngineServiceDependency):
     return await inference_engine_service.get_status()
+
+
+@router.post("/restart", response_model=InferenceEngineStatusResponse)
+async def restart(inference_engine_service: InferenceEngineServiceDependency):
+    return await inference_engine_service.restart()
 
 
 @router.api_route("/exo/{exo_path:path}", methods=["GET", "POST", "PUT", "DELETE"])

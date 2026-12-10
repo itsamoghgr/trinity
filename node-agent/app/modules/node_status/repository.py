@@ -64,7 +64,8 @@ class NodeStatusRepository:
         except OSError:
             return None
 
-    async def send_heartbeat(self, report: dict) -> None:
+    async def send_heartbeat(self, report: dict) -> dict:
+        """Returns the backend's answer: this Mac as the backend sees it (NodeResponse)."""
         async with httpx.AsyncClient(timeout=HEARTBEAT_TIMEOUT_IN_SECONDS) as client:
             response = await client.post(
                 f"{self.backend_url}/api/nodes/{self.node_id}/heartbeat",
@@ -72,3 +73,4 @@ class NodeStatusRepository:
                 headers={"Authorization": f"Bearer {self.agent_token}"},
             )
             response.raise_for_status()
+            return response.json()

@@ -41,7 +41,7 @@ class LanguageModelCheckResponse(BaseModel):
 
 
 class InferenceEngineSettingsResponse(BaseModel):
-    """What setup-mac.sh gives exo on a Mac. Only for Macs, with their agent token: both are secrets."""
+    """What the node-agent gives exo on a Mac. Only for Macs, with their agent token: both are secrets."""
 
     # exo's EXO_LIBP2P_NAMESPACE: only exo installs with the same key form a cluster together.
     cluster_key: str

@@ -1,6 +1,7 @@
 "use client"
 
 import { useState } from "react"
+import Link from "next/link"
 import {
   EllipsisIcon,
   PencilIcon,
@@ -40,7 +41,7 @@ const SECONDS_IN = { minute: 60, hour: 60 * 60, day: 24 * 60 * 60 }
 /** The backend counts a Mac as gone after 3 missed heartbeats (30 seconds apart). */
 const SECONDS_WITHOUT_HEARTBEAT_UNTIL_OFFLINE = 90
 
-function hasStoppedReporting(node: Node): boolean {
+export function hasStoppedReporting(node: Node): boolean {
   return (
     node.last_heartbeat_at === null ||
     (Date.now() - new Date(node.last_heartbeat_at).getTime()) / 1000 > SECONDS_WITHOUT_HEARTBEAT_UNTIL_OFFLINE
@@ -48,7 +49,7 @@ function hasStoppedReporting(node: Node): boolean {
 }
 
 /** "12 seconds ago", "3 hours ago", or "Never" for a Mac that has not reported yet. */
-function describeHeartbeat(lastHeartbeatAt: string | null): string {
+export function describeHeartbeat(lastHeartbeatAt: string | null): string {
   if (lastHeartbeatAt === null) {
     return "Never"
   }
@@ -68,7 +69,16 @@ function describeHeartbeat(lastHeartbeatAt: string | null): string {
   return format.format(-Math.round(secondsAgo / SECONDS_IN.day), "day")
 }
 
-export function NodeRow({ node }: { node: Node }) {
+type NodeActionsMenuProps = {
+  node: Node
+  /** Shown as a full button with a label (the Mac's own page) instead of an icon (the table). */
+  isLabelled?: boolean
+  /** After the Mac was removed, for example to leave its page. */
+  onRemoved?: () => void
+}
+
+/** Edit, maintenance and remove, for people with nodes.manage. Used in the table and on the Mac's page. */
+export function NodeActionsMenu({ node, isLabelled = false, onRemoved }: NodeActionsMenuProps) {
   const canManageNodes = useHasPermission("nodes.manage")
   const [isEditOpen, setIsEditOpen] = useState(false)
   const [isMaintenanceOpen, setIsMaintenanceOpen] = useState(false)
@@ -108,12 +118,14 @@ export function NodeRow({ node }: { node: Node }) {
     removeNode.mutate(
       { nodeId: node.id, removeInstances: removesInstances },
       {
-        onSuccess: () =>
+        onSuccess: () => {
           toast.success(
             removesInstances
               ? `${node.name} and its instances were removed from Trinity.`
               : `${node.name} was removed from Trinity.`
-          ),
+          )
+          onRemoved?.()
+        },
         onError: (error) => toast.error(error.message),
       }
     )
@@ -137,15 +149,98 @@ export function NodeRow({ node }: { node: Node }) {
     )
   }
 
+  if (!canManageNodes) {
+    return null
+  }
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          {isLabelled ? (
+            <Button variant="outline">
+              <EllipsisIcon /> Manage
+            </Button>
+          ) : (
+            <Button variant="ghost" size="icon-sm" aria-label={`Actions for ${node.name}`}>
+              <EllipsisIcon />
+            </Button>
+          )}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem onClick={() => setIsEditOpen(true)}>
+            <PencilIcon /> Edit
+          </DropdownMenuItem>
+          {isInMaintenance ? (
+            <DropdownMenuItem
+              disabled={updateNode.isPending}
+              onClick={() => setMaintenance(false)}
+            >
+              <PlayIcon /> End maintenance
+            </DropdownMenuItem>
+          ) : (
+            <DropdownMenuItem
+              disabled={updateNode.isPending}
+              onClick={() => setIsMaintenanceOpen(true)}
+            >
+              <WrenchIcon /> Start maintenance
+            </DropdownMenuItem>
+          )}
+          <DropdownMenuSeparator />
+          <DropdownMenuItem
+            variant="destructive"
+            disabled={removeNode.isPending}
+            onClick={() => setIsRemoveOpen(true)}
+          >
+            <Trash2Icon /> Remove
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <EditNodeDialog
+        node={node}
+        open={isEditOpen}
+        onOpenChange={setIsEditOpen}
+      />
+      <ConfirmDialog
+        open={isMaintenanceOpen}
+        onOpenChange={setIsMaintenanceOpen}
+        title={`Put ${node.name} in maintenance?`}
+        description="No new instances are placed on this Mac. Instances already on it keep running."
+        confirmLabel="Start maintenance"
+        onConfirm={() => setMaintenance(true)}
+      />
+      <ConfirmDialog
+        open={isRemoveOpen}
+        onOpenChange={setIsRemoveOpen}
+        title={
+          removesInstances
+            ? `Remove ${node.name} and its instances?`
+            : `Remove ${node.name} from Trinity?`
+        }
+        description={removeDescription}
+        confirmLabel={removesInstances ? "Remove Mac and instances" : "Remove Mac"}
+        onConfirm={remove}
+        isDestructive
+      />
+    </>
+  )
+}
+
+export function NodeRow({ node }: { node: Node }) {
   return (
     <TableRow>
       <TableCell className="pl-4">
-        <span className="font-mono font-medium">{node.name}</span>
+        <Link
+          href={`/admin/nodes/${node.id}`}
+          className="font-mono font-medium underline-offset-4 hover:underline focus-visible:underline"
+        >
+          {node.name}
+        </Link>
         <span className="block text-xs text-muted-foreground">
           {node.public_address} ·{" "}
           {node.instance_network === "bridged"
             ? "instances on the network"
             : "instances private (only reachable on this Mac)"}
+          {node.runs_language_models ? " · runs language models" : ""}
         </span>
       </TableCell>
       <TableCell>
@@ -202,75 +297,7 @@ export function NodeRow({ node }: { node: Node }) {
         ) : null}
       </TableCell>
       <TableCell className="w-10 pr-4 text-right">
-        {canManageNodes ? (
-          <>
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label={`Actions for ${node.name}`}
-                >
-                  <EllipsisIcon />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuItem onClick={() => setIsEditOpen(true)}>
-                  <PencilIcon /> Edit
-                </DropdownMenuItem>
-                {isInMaintenance ? (
-                  <DropdownMenuItem
-                    disabled={updateNode.isPending}
-                    onClick={() => setMaintenance(false)}
-                  >
-                    <PlayIcon /> End maintenance
-                  </DropdownMenuItem>
-                ) : (
-                  <DropdownMenuItem
-                    disabled={updateNode.isPending}
-                    onClick={() => setIsMaintenanceOpen(true)}
-                  >
-                    <WrenchIcon /> Start maintenance
-                  </DropdownMenuItem>
-                )}
-                <DropdownMenuSeparator />
-                <DropdownMenuItem
-                  variant="destructive"
-                  disabled={removeNode.isPending}
-                  onClick={() => setIsRemoveOpen(true)}
-                >
-                  <Trash2Icon /> Remove
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
-            <EditNodeDialog
-              node={node}
-              open={isEditOpen}
-              onOpenChange={setIsEditOpen}
-            />
-            <ConfirmDialog
-              open={isMaintenanceOpen}
-              onOpenChange={setIsMaintenanceOpen}
-              title={`Put ${node.name} in maintenance?`}
-              description="No new instances are placed on this Mac. Instances already on it keep running."
-              confirmLabel="Start maintenance"
-              onConfirm={() => setMaintenance(true)}
-            />
-            <ConfirmDialog
-              open={isRemoveOpen}
-              onOpenChange={setIsRemoveOpen}
-              title={
-                removesInstances
-                  ? `Remove ${node.name} and its instances?`
-                  : `Remove ${node.name} from Trinity?`
-              }
-              description={removeDescription}
-              confirmLabel={removesInstances ? "Remove Mac and instances" : "Remove Mac"}
-              onConfirm={remove}
-              isDestructive
-            />
-          </>
-        ) : null}
+        <NodeActionsMenu node={node} />
       </TableCell>
     </TableRow>
   )

@@ -23,6 +23,8 @@ from app.modules.nodes.schemas import (
     BackupCopySettingsRequest,
     CapacityRequest,
     HeartbeatRequest,
+    InferenceEngineState,
+    InferenceEngineStatus,
     InstanceNetwork,
     NodeJoinCodeResponse,
     NodeJoinRequest,
@@ -126,6 +128,18 @@ class NodeService:
             )
         return self._to_response(saved_node)
 
+    async def restart_inference_engine(self, node_id: uuid.UUID, actor: AuditActor) -> NodeResponse:
+        """Asks the Mac's node-agent to restart exo, for example after it stopped answering.
+        Every model loaded on it is unloaded, and models spread across Macs stop on the others too."""
+        node = await self._get_node_or_raise(node_id)
+        if not node.runs_language_models:
+            raise ConflictError(f"{node.name} does not run language models. Switch them on first.")
+        if not self._has_recent_heartbeat(node):
+            raise ConflictError(f"{node.name} is not reporting, so exo cannot be restarted on it now.")
+        await self.node_repository.restart_inference_engine(node)
+        await self.audit_log_service.record(actor, AuditAction.NODE_INFERENCE_ENGINE_RESTARTED, node.id, node.name)
+        return self._to_response(node)
+
     async def ensure_node_is_silent(self, node_id: uuid.UUID) -> NodeResponse:
         """Before giving up on a Mac's instances: refuses while the Mac still reports, so it is really gone."""
         node = await self._get_node_or_raise(node_id)
@@ -170,6 +184,12 @@ class NodeService:
             await self._follow_reported_address(node, report.address)
         if report.instance_network in {network.value for network in InstanceNetwork}:
             node.instance_network = report.instance_network
+        if report.inference_engine is not None:
+            reported_state = report.inference_engine.state
+            known_state = reported_state in {state.value for state in InferenceEngineState}
+            node.inference_engine_state = reported_state if known_state else None
+            node.inference_engine_version = (report.inference_engine.version or "")[:50] or None
+            node.inference_engine_problem = (report.inference_engine.problem or "")[:1000] or None
         return self._to_response(await self.node_repository.save_node(node))
 
     async def _follow_reported_address(self, node: Node, reported_address: str) -> None:
@@ -443,4 +463,10 @@ class NodeService:
             agent_version=node.agent_version,
             last_heartbeat_at=node.last_heartbeat_at,
             created_at=node.created_at,
+            runs_language_models=node.runs_language_models,
+            inference_engine=InferenceEngineStatus(
+                state=InferenceEngineState(node.inference_engine_state) if node.inference_engine_state else None,
+                version=node.inference_engine_version,
+                problem=node.inference_engine_problem,
+            ),
         )

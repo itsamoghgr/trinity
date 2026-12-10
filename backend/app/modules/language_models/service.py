@@ -1,7 +1,7 @@
 """Business rules for the language model library: checking a Hugging Face model before it is added.
 
 A model is added only when it is safe and Trinity can run it with exo:
-    - it exists, is not disabled, and is not gated without access through HUGGING_FACE_TOKEN
+    - it exists, is not disabled, and is not gated without access through Trinity's Hugging Face token
     - it is in MLX format (exo runs models with MLX; GGUF and standard formats are refused for now)
     - its weights are .safetensors files, and it has no pickle files, which can run code when loaded
     - it brings no code of its own (auto_map in config.json, or .py files)
@@ -19,7 +19,6 @@ import re
 import uuid
 from typing import Any
 
-from app.core.configuration import get_settings
 from app.core.errors import InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
@@ -139,11 +138,11 @@ class LanguageModelService:
     async def get_inference_engine_settings(
         self, node_id: uuid.UUID, agent_token: str | None
     ) -> InferenceEngineSettingsResponse:
-        """For setup-mac.sh on a Mac, with its agent token: the secrets exo needs there."""
+        """For the node-agent on a Mac, with its agent token: the secrets exo needs there."""
         await self.node_service.authenticate_agent(node_id, agent_token)
         return InferenceEngineSettingsResponse(
             cluster_key=await self.system_settings_service.get_or_create_inference_engine_cluster_key(),
-            hugging_face_token=get_settings().hugging_face_token,
+            hugging_face_token=await self.system_settings_service.get_hugging_face_token() or "",
         )
 
     # ── Checking a model ────────────────────────────────────────────────────
@@ -157,7 +156,10 @@ class LanguageModelService:
                 'for example "mlx-community/Qwen3-4B-4bit".',
             )
 
-        information = await self.language_model_repository.fetch_hugging_face_model_information(repository_name)
+        hugging_face_token = await self.system_settings_service.get_hugging_face_token()
+        information = await self.language_model_repository.fetch_hugging_face_model_information(
+            repository_name, hugging_face_token
+        )
         if information is None:
             return self._refused(
                 repository_name, f"{repository_name} was not found on Hugging Face, or it is private."
@@ -208,7 +210,7 @@ class LanguageModelService:
 
         is_gated = information.get("gated") not in (None, False)
         configuration = await self.language_model_repository.fetch_hugging_face_json_file(
-            repository_name, revision, "config.json"
+            repository_name, revision, "config.json", hugging_face_token
         )
         architecture: str | None = None
         quantization_bits: int | None = None
@@ -217,7 +219,7 @@ class LanguageModelService:
             if is_gated:
                 problems.append(
                     f"{repository_name} is gated. Accept its terms on huggingface.co with the account of "
-                    "Trinity's Hugging Face token, or ask an admin to set HUGGING_FACE_TOKEN in deploy/.env."
+                    "Trinity's Hugging Face token, or ask an admin to set one in Settings › System."
                 )
             else:
                 problems.append("This model has no config.json, so Trinity cannot tell how to run it.")

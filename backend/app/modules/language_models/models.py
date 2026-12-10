@@ -33,7 +33,7 @@ class LanguageModel(CreatedAtColumn, Base):
     context_length: Mapped[int | None]
     # For example "apache-2.0", as the model's page states it.
     license: Mapped[str | None]
-    # Gated models need HUGGING_FACE_TOKEN to download.
+    # Gated models need Trinity's Hugging Face token (Settings › System) to download.
     is_gated: Mapped[bool]
     added_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True

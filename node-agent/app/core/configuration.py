@@ -44,10 +44,16 @@ class Settings(BaseSettings):
     virtual_machine_log_folder: Path = Path.home() / ".trinity" / "logs"
     # The disk whose size is reported to the backend: the one holding Tart's VMs.
     tart_storage_folder: Path = Path.home() / ".tart"
-    # Whether this Mac runs language models with exo. Asked once by setup-mac.sh node.
-    runs_language_models: bool = False
+    # exo, which runs language models. setup-mac.sh installs it there (one folder per version, its start
+    # script and launchd file); the node-agent starts it when language models are switched on for this
+    # Mac in the portal, and writes its settings (exo.env) and the Hugging Face token there.
+    inference_engine_folder: Path = Path.home() / ".trinity" / "exo"
+    # Where exo keeps the models it downloads.
+    language_models_folder: Path = Path.home() / ".trinity" / "models"
     # exo's API on this Mac. It has no login: only the node-agent talks to it, on localhost.
     inference_engine_url: str = "http://127.0.0.1:52415"
+    # The launchctl program. Only changed for testing.
+    launchctl_command: str = "launchctl"
     # json: one JSON object per line, as the backend writes. console: readable coloured lines, for development.
     log_format: Literal["json", "console"] = "json"
     # The least important lines written: DEBUG, INFO, WARNING or ERROR.

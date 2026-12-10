@@ -93,6 +93,9 @@ class NodeRepository:
     async def replace_open_ports(self, node: Node, virtual_machine_name: str, ports: list[int]) -> None:
         await self._send_to_agent(node, "PUT", f"/vms/{virtual_machine_name}/open-ports", json={"ports": ports})
 
+    async def restart_inference_engine(self, node: Node) -> None:
+        await self._send_to_agent(node, "POST", "/inference-engine/restart")
+
     async def get_virtual_machine(self, node: Node, virtual_machine_name: str) -> dict[str, Any] | None:
         response = await self._send_to_agent(node, "GET", f"/vms/{virtual_machine_name}", missing_is_fine=True)
         return response or None

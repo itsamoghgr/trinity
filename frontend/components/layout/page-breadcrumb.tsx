@@ -28,11 +28,14 @@ const PAGE_TITLES: Record<string, string> = {
   roles: "Roles",
   "access-requests": "Access requests",
   "audit-log": "Audit log",
+  models: "Models",
+  system: "System",
 }
 
 /** What one item is called when its id follows a list in the address, for example /instances/<id>. */
 const ITEM_TITLES: Record<string, string> = {
   instances: "Instance",
+  nodes: "Mac",
 }
 
 type Crumb = { title: string; href: string }

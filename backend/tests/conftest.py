@@ -159,6 +159,9 @@ class FakeNodeAgent:
         self.requests.append((node.name, method, path))
         path_parts = path.strip("/").split("/")
 
+        if method == "POST" and path_parts == ["inference-engine", "restart"]:
+            return {}
+
         if method == "POST" and path_parts == ["vms"]:
             if self.refuse_creating:
                 raise ExternalServiceError(f"The node-agent on {node.name} refused the request (500): disk full")
@@ -222,6 +225,8 @@ class FakeHuggingFace:
         self.json_files: dict[tuple[str, str, str], dict[str, Any]] = {}
         # Repositories whose files are refused, like a gated model whose terms were not accepted.
         self.repositories_without_file_access: set[str] = set()
+        # The token each request was sent with (None: without one), in order.
+        self.tokens_sent: list[str | None] = []
 
     def add_model(
         self,
@@ -268,13 +273,17 @@ class FakeHuggingFaceRepository(LanguageModelRepository):
         super().__init__(database_session)
         self.fake_hugging_face = fake_hugging_face
 
-    async def fetch_hugging_face_model_information(self, hugging_face_repository: str) -> dict[str, Any] | None:
+    async def fetch_hugging_face_model_information(
+        self, hugging_face_repository: str, hugging_face_token: str | None
+    ) -> dict[str, Any] | None:
+        self.fake_hugging_face.tokens_sent.append(hugging_face_token)
         # Hugging Face finds a model whatever capitals are used.
         return self.fake_hugging_face.model_information_by_repository.get(hugging_face_repository.lower())
 
     async def fetch_hugging_face_json_file(
-        self, hugging_face_repository: str, revision: str, file_name: str
+        self, hugging_face_repository: str, revision: str, file_name: str, hugging_face_token: str | None
     ) -> dict[str, Any] | None:
+        self.fake_hugging_face.tokens_sent.append(hugging_face_token)
         if hugging_face_repository in self.fake_hugging_face.repositories_without_file_access:
             return None
         return self.fake_hugging_face.json_files.get((hugging_face_repository, revision, file_name))

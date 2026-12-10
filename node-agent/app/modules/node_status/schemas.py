@@ -3,6 +3,8 @@ Matches HeartbeatRequest in backend/app/modules/nodes/schemas.py."""
 
 from pydantic import BaseModel
 
+from app.modules.inference_engine.schemas import InferenceEngineStatusResponse
+
 
 class NodeStatusResponse(BaseModel):
     total_cpu_cores: int
@@ -15,3 +17,5 @@ class NodeStatusResponse(BaseModel):
     # "bridged": instances have their own address on the office network and are reached directly.
     # "private": instances are on Tart's network inside this Mac, reached through the trinity-jump account.
     instance_network: str = "private"
+    # exo, which runs language models on this Mac. Only in heartbeats, not in GET /status.
+    inference_engine: InferenceEngineStatusResponse | None = None

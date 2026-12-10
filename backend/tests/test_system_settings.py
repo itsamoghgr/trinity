@@ -1,4 +1,4 @@
-"""Settings › System: settings for all of Trinity, starting with when idle language models are unloaded."""
+"""Settings › System: settings for all of Trinity: when idle language models unload, and the Hugging Face token."""
 
 from tests.conftest import authorization_headers
 
@@ -116,3 +116,80 @@ async def test_admins_have_every_language_model_permission(client, admin):
     permission_keys = response.json()["permission_keys"]
     for permission_key in ["language_models.use", "language_models.add", "language_models.manage"]:
         assert permission_key in permission_keys
+
+
+# ── The Hugging Face token ───────────────────────────────────────────────────
+
+HUGGING_FACE_TOKEN = "hf_token_used_only_by_the_tests"
+
+
+async def set_hugging_face_token(client, user, token: str | None):
+    return await client.patch(
+        SYSTEM_SETTINGS_URL, json={"hugging_face_token": token}, headers=authorization_headers(user)
+    )
+
+
+async def test_there_is_no_hugging_face_token_to_start_with(client, admin):
+    response = await client.get(SYSTEM_SETTINGS_URL, headers=authorization_headers(admin))
+
+    assert response.json()["has_hugging_face_token"] is False
+
+
+async def test_the_hugging_face_token_is_saved_but_never_shown(client, admin):
+    response = await set_hugging_face_token(client, admin, f"  {HUGGING_FACE_TOKEN}  ")
+
+    assert response.status_code == 200
+    assert response.json()["has_hugging_face_token"] is True
+    assert HUGGING_FACE_TOKEN not in response.text
+    settings_now = await client.get(SYSTEM_SETTINGS_URL, headers=authorization_headers(admin))
+    assert HUGGING_FACE_TOKEN not in settings_now.text
+
+
+async def test_null_removes_the_hugging_face_token(client, admin):
+    await set_hugging_face_token(client, admin, HUGGING_FACE_TOKEN)
+
+    response = await set_hugging_face_token(client, admin, None)
+
+    assert response.json()["has_hugging_face_token"] is False
+
+
+async def test_a_hugging_face_token_with_spaces_inside_is_refused(client, admin):
+    response = await set_hugging_face_token(client, admin, "hf_one two")
+
+    assert response.status_code == 422
+
+
+async def test_employee_cannot_set_the_hugging_face_token(client, employee):
+    response = await set_hugging_face_token(client, employee, HUGGING_FACE_TOKEN)
+
+    assert response.status_code == 403
+
+
+async def test_the_audit_log_says_the_token_changed_but_not_what_it_is(client, admin):
+    headers = authorization_headers(admin)
+    await set_hugging_face_token(client, admin, HUGGING_FACE_TOKEN)
+    await set_hugging_face_token(client, admin, HUGGING_FACE_TOKEN + "_new")
+    await set_hugging_face_token(client, admin, None)
+
+    response = await client.get("/api/audit-logs?target_type=system_settings", headers=headers)
+
+    assert HUGGING_FACE_TOKEN not in response.text
+    details = [entry["details"]["hugging_face_token"] for entry in response.json()["entries"]]
+    assert details == [
+        {"old": "set", "new": "removed"},
+        {"old": "set", "new": "replaced"},
+        {"old": "not set", "new": "set"},
+    ]
+
+
+async def test_hugging_face_is_asked_with_the_saved_token(client, admin, fake_hugging_face):
+    fake_hugging_face.add_model()
+    await set_hugging_face_token(client, admin, HUGGING_FACE_TOKEN)
+
+    await client.post(
+        "/api/language-models/check",
+        json={"hugging_face_repository": "mlx-community/Qwen3-4B-4bit"},
+        headers=authorization_headers(admin),
+    )
+
+    assert fake_hugging_face.tokens_sent and set(fake_hugging_face.tokens_sent) == {HUGGING_FACE_TOKEN}

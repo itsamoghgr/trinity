@@ -60,6 +60,8 @@ class AuditAction(StrEnum):
     NODE_JOIN_CODE_REPLACED = "node.join_code_replaced"
     # setup-mac.sh set how database backups are copied to or from this Mac; no actor.
     NODE_BACKUP_COPY_SET = "node.backup_copy_set"
+    # An admin restarted exo (which runs the language models) on this Mac.
+    NODE_INFERENCE_ENGINE_RESTARTED = "node.inference_engine_restarted"
 
     ACCESS_REQUEST_APPROVED = "access_request.approved"
     ACCESS_REQUEST_REJECTED = "access_request.rejected"

@@ -11,7 +11,6 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.configuration import get_settings
 from app.core.errors import ConflictError, ExternalServiceError
 from app.modules.language_models.models import LanguageModel
 
@@ -57,19 +56,28 @@ class LanguageModelRepository:
 
     # ── Hugging Face ────────────────────────────────────────────────────────
 
-    async def fetch_hugging_face_model_information(self, hugging_face_repository: str) -> dict[str, Any] | None:
+    # hugging_face_token: Trinity's token (Settings › System), for gated models; None for public models only.
+
+    async def fetch_hugging_face_model_information(
+        self, hugging_face_repository: str, hugging_face_token: str | None
+    ) -> dict[str, Any] | None:
         """The model's page data, with every file's size. None when it does not exist or is private."""
-        return await self._get_from_hugging_face(f"/api/models/{hugging_face_repository}", {"blobs": "true"})
+        return await self._get_from_hugging_face(
+            f"/api/models/{hugging_face_repository}", {"blobs": "true"}, hugging_face_token
+        )
 
     async def fetch_hugging_face_json_file(
-        self, hugging_face_repository: str, revision: str, file_name: str
+        self, hugging_face_repository: str, revision: str, file_name: str, hugging_face_token: str | None
     ) -> dict[str, Any] | None:
         """One JSON file of the model at that revision. None when it is missing or gated without access."""
-        return await self._get_from_hugging_face(f"/{hugging_face_repository}/resolve/{revision}/{file_name}", {})
+        return await self._get_from_hugging_face(
+            f"/{hugging_face_repository}/resolve/{revision}/{file_name}", {}, hugging_face_token
+        )
 
-    async def _get_from_hugging_face(self, path: str, query: dict[str, str]) -> dict[str, Any] | None:
+    async def _get_from_hugging_face(
+        self, path: str, query: dict[str, str], hugging_face_token: str | None
+    ) -> dict[str, Any] | None:
         headers = {}
-        hugging_face_token = get_settings().hugging_face_token
         if hugging_face_token:
             headers["Authorization"] = f"Bearer {hugging_face_token}"
         try:

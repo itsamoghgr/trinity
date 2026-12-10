@@ -84,6 +84,12 @@ async def update_node(
     return await node_service.update_node(node_id, request, node_manager)
 
 
+@router.post("/{node_id}/inference-engine/restart", response_model=NodeResponse)
+async def restart_inference_engine(node_id: uuid.UUID, node_manager: NodeManager, node_service: NodeServiceDependency):
+    """Restarts exo on the Mac. Every model loaded on it is unloaded."""
+    return await node_service.restart_inference_engine(node_id, node_manager)
+
+
 @router.delete("/{node_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_node(
     node_id: uuid.UUID,

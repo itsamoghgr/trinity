@@ -60,6 +60,16 @@ class InstanceNetwork(StrEnum):
     BRIDGED = "bridged"  # each instance has its own address on the office network, reached directly
 
 
+class InferenceEngineState(StrEnum):
+    """How exo, which runs the language models, is doing on a Mac. Reported by its node-agent."""
+
+    NOT_INSTALLED = "not_installed"  # setup-mac.sh has not installed exo on this Mac yet
+    OFF = "off"  # the Mac does not run language models
+    STARTING = "starting"
+    RUNNING = "running"
+    FAILED = "failed"  # switched on, but exo does not answer; problem says why
+
+
 class VirtualMachineState(StrEnum):
     """What a node-agent reports about one VM."""
 
@@ -102,6 +112,16 @@ class NodeUpdateRequest(BaseModel):
     reserved_disk_in_gigabytes: NotNegativeNumber | None = None
     # Only "maintenance" or "online" (to end maintenance) can be set by hand.
     status: NodeStatus | None = None
+    # Switches language models on this Mac on or off; its node-agent starts or stops exo within 30 seconds.
+    runs_language_models: bool | None = None
+
+
+class InferenceEngineStatus(BaseModel):
+    """exo on a Mac, as its node-agent last reported. state is None until it reports."""
+
+    state: InferenceEngineState | None
+    version: str | None
+    problem: str | None
 
 
 class NodeResponse(BaseModel):
@@ -126,6 +146,9 @@ class NodeResponse(BaseModel):
     agent_version: str | None
     last_heartbeat_at: datetime | None
     created_at: datetime
+    # The node-agent reads runs_language_models from its heartbeat answer and starts or stops exo to match.
+    runs_language_models: bool
+    inference_engine: InferenceEngineStatus
 
 
 class NodeRegistrationResponse(BaseModel):
@@ -195,6 +218,15 @@ class BackupCopyPlan(BaseModel):
 # ── Messages between the backend and a node-agent ────────────────────────────
 
 
+class InferenceEngineReport(BaseModel):
+    """What a node-agent reports about exo. Plain text like instance_network: a state the backend does not
+    know is ignored and long text is cut short, never a reason to refuse the heartbeat."""
+
+    state: str
+    version: str | None = None
+    problem: str | None = None
+
+
 class HeartbeatRequest(BaseModel):
     """Sent by the node-agent every 30 seconds."""
 
@@ -208,6 +240,8 @@ class HeartbeatRequest(BaseModel):
     # How instances on this Mac are reached; older agents leave it out, and theirs are private.
     # Plain text like address: a value the backend does not know is ignored, not refused.
     instance_network: str = InstanceNetwork.PRIVATE.value
+    # exo on this Mac; older agents leave it out.
+    inference_engine: InferenceEngineReport | None = None
 
 
 class VirtualMachineSpecification(BaseModel):

@@ -8,7 +8,8 @@
 #   setup/setup-mac.sh node    Every other Mac: joins Trinity with the join code (Admin › Macs › Add Mac),
 #                              installs the node-agent (which creates the instances' VMs) and, when
 #                              instances are private, the trinity-jump account that ssh passes through.
-#                              When the Mac runs language models (asked once), it also installs exo.
+#                              Also installs exo, which runs language models once they are switched
+#                              on for the Mac in the portal (Admin › Macs).
 #
 # Order: setup-mac-server.sh on every Mac first, then core on Mac #1, then node on Mac #2 and #3. Both are
 # safe to run again, for example to install a newer version of Trinity: a Mac that already joined keeps its place.
@@ -51,9 +52,10 @@ exo_version="1.0.71"
 exo_download_url="https://github.com/exo-explore/exo/releases/download/v$exo_version/EXO-$exo_version.dmg"
 exo_download_sha256="bc81a23ec647a995c5f8237857e749bc3de7ba8ec40f2aab39886c1a04beaac7"
 exo_folder="$trinity_home/exo"
-# Only the node-agent and setup read it: the cluster key and the Hugging Face token are in it.
+# Written by the node-agent (only this user can read it): the cluster key, and where models and the
+# Hugging Face token are. The start script reads it.
 exo_settings_file="$exo_folder/exo.env"
-models_folder="$trinity_home/models"
+exo_launch_label="com.trinity.exo"
 # exo's API (no login: only this Mac and the other Macs over Thunderbolt may reach it) and the port the
 # Macs' exo talk to each other on (encrypted with the cluster key).
 exo_api_port=52415
@@ -262,11 +264,29 @@ Over ssh, make sure this user is also logged in at the Mac itself
 install_launch_agent() {
     local label="$1" working_folder="$2" agent_log_file="$3" when_unchanged="$4"
     shift 4
-    local plist_file="$launch_agents_folder/$label.plist" program_arguments="" new_plist argument
+    local plist_file="$launch_agents_folder/$label.plist" new_plist
+    new_plist="$(launch_agent_plist "$label" "$working_folder" "$agent_log_file" "$@")"
+    if [ -f "$plist_file" ] && [ "$(cat "$plist_file")" = "$new_plist" ] && launch_agent_is_loaded "$label"; then
+        if [ "$when_unchanged" = "keep" ]; then
+            success "$label already runs with these settings; it keeps running"
+        else
+            run "Restarting $label" launchctl kickstart -k "gui/$(id -u)/$label"
+        fi
+        return
+    fi
+    printf '%s\n' "$new_plist" >"$plist_file"
+    reload_launch_agent "$label" "$plist_file"
+}
+
+# Prints a launchd agent's plist: started when loaded, restarted whenever it stops.
+# Arguments: label, working folder, its log file, the program and its arguments.
+launch_agent_plist() {
+    local label="$1" working_folder="$2" agent_log_file="$3" program_arguments="" argument
+    shift 3
     for argument in "$@"; do
         program_arguments+="        <string>$argument</string>"$'\n'
     done
-    new_plist="$(cat <<EOF
+    cat <<EOF
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -294,17 +314,6 @@ $program_arguments    </array>
 </dict>
 </plist>
 EOF
-)"
-    if [ -f "$plist_file" ] && [ "$(cat "$plist_file")" = "$new_plist" ] && launch_agent_is_loaded "$label"; then
-        if [ "$when_unchanged" = "keep" ]; then
-            success "$label already runs with these settings; it keeps running"
-        else
-            run "Restarting $label" launchctl kickstart -k "gui/$(id -u)/$label"
-        fi
-        return
-    fi
-    printf '%s\n' "$new_plist" >"$plist_file"
-    reload_launch_agent "$label" "$plist_file"
 }
 
 # ── core: the trinity-core VM with the central services ──────────────────────
@@ -808,9 +817,8 @@ set_up_node() {
 
     instance_network_interface=""
     choose_instance_network
-    choose_language_models
     install_node_agent "$backend_url" "$node_id" "$agent_token" "$instance_network_interface"
-    set_up_language_models "$backend_url"
+    set_up_language_models
     # "core" passes the portal address: this is Mac #1, which sends the copies.
     set_up_backup_copies "$backend_url" "$([ -n "${1:-}" ] && echo yes || echo no)"
     # Bridged instances have their own address, so ssh reaches them directly, without the jump account.
@@ -836,11 +844,7 @@ print_node_summary() {
     else
         summary_row "Instances" "private: reachable from this Mac only"
     fi
-    if [ "$runs_language_models" = "true" ]; then
-        summary_row "Language models" "exo $exo_version, models in $(short_path "$models_folder")"
-    else
-        summary_row "Language models" "not on this Mac"
-    fi
+    summary_row "Language models" "exo $exo_version installed; switch on for this Mac in Admin › Macs"
     summary_row "Node-agent log" "$(short_path "$log_folder/node-agent.log")"
     summary_end
     say "Next"
@@ -896,8 +900,6 @@ AGENT_TOKEN=$agent_token
 # Empty: instances on a network inside this Mac (private). en0: bridged, each with its own address.
 # Applies to instances started from now on; running ones keep their network until they are restarted.
 BRIDGED_NETWORK_INTERFACE=$instance_network_interface
-# Whether this Mac runs language models with exo (asked once by setup-mac.sh node).
-RUNS_LANGUAGE_MODELS=$runs_language_models
 EOF
     )
     success "Settings saved (only $(id -un) can read them)"
@@ -1041,49 +1043,22 @@ sudo sysadminctl -deleteUser $jump_username" \
 
 # ── node: language models (exo) ─────────────────────────────────────────────
 
-# Sets runs_language_models to true or false: asked once, then kept (in the node-agent's settings).
-choose_language_models() {
-    step "Choosing whether this Mac runs language models"
-    if [ -f "$node_agent_folder/.env" ] && grep '^RUNS_LANGUAGE_MODELS=' "$node_agent_folder/.env" >/dev/null; then
-        runs_language_models="$(sed -n 's/^RUNS_LANGUAGE_MODELS=//p' "$node_agent_folder/.env")"
-        success "Keeping the choice made before: $([ "$runs_language_models" = "true" ] && echo yes || echo no)"
-        return
-    fi
-    note "With yes, this Mac runs the models in Trinity's model library (with exo, about 1 GB, plus the"
-    note "  models it downloads to $(short_path "$models_folder")). Models and instances share its memory: first come,"
-    note "  first served. Big models can also run across several Macs connected with Thunderbolt cables."
-    local suggested_answer="yes"
-    is_laptop && suggested_answer="no"
-    if ask_yes_or_no "Run language models on this Mac" "$suggested_answer" TRINITY_RUNS_LANGUAGE_MODELS; then
-        runs_language_models="true"
-    else
-        runs_language_models="false"
-    fi
-}
-
+# exo is installed on every Mac, but runs only on the Macs where language models are switched on in the
+# portal (Admin › Macs): the node-agent learns that from the backend and starts or stops exo itself.
+# Setup does what needs admin rights, once: the firewall rule and the GPU memory limit.
 set_up_language_models() {
-    local backend_url="$1"
-    step "Language models (exo $exo_version)"
-    if [ "$runs_language_models" != "true" ]; then
-        remove_language_models
-        return
-    fi
+    step "Language models (exo $exo_version, switched on per Mac in the portal)"
     install_exo
-    save_exo_settings "$backend_url"
     run "Writing the firewall rule that keeps exo's port $exo_api_port off the office network" install_exo_firewall
     wait_until "Checking the firewall rule is on" 30 exo_firewall_is_on \
-        || fail "The firewall rule for exo did not turn on, so exo is not started (its API has no login).
+        || fail "The firewall rule for exo did not turn on (exo's API has no login, so it must be on).
 See: sudo pfctl -a $exo_firewall_anchor -s rules"
     set_gpu_memory_limit
-    start_exo
+    write_exo_launch_files
 }
 
 exo_program() {
     printf '%s' "$exo_folder/$exo_version/exo"
-}
-
-exo_answers() {
-    curl --fail --silent --max-time 3 --output /dev/null "http://127.0.0.1:$exo_api_port/node_id"
 }
 
 # Downloads the pinned DMG (unless a checked copy is there), checks its SHA-256, and copies out only the
@@ -1136,47 +1111,15 @@ detach_exo_download() {
     hdiutil detach "$exo_mount_folder" >/dev/null 2>&1 || true
 }
 
-# After an update, older exo versions are no longer used.
+# After an update, older exo versions are no longer used. Only folders named like a version
+# (1.0.71): the node-agent keeps the Hugging Face token in a folder next to them.
 remove_other_exo_versions() {
-    local version_folder
+    local version_folder version
     for version_folder in "$exo_folder"/*/; do
-        [ -d "$version_folder" ] || continue
-        [ "$(basename "$version_folder")" = "$exo_version" ] || rm -rf "$version_folder"
+        version="$(basename "$version_folder")"
+        [[ "$version" =~ ^[0-9]+(\.[0-9]+)+$ ]] || continue
+        [ "$version" = "$exo_version" ] || rm -rf "$version_folder"
     done
-}
-
-# Asks the backend (with the agent token) for the cluster key and the Hugging Face token, and writes
-# them where only this user can read them. Not through run: the answer holds secrets.
-save_exo_settings() {
-    local backend_url="$1" answer_file answer_status cluster_key hugging_face_token
-    answer_file="$(mktemp "${TMPDIR:-/tmp}/trinity-exo-settings.XXXXXX")"
-    answer_status="$(curl --silent --output "$answer_file" --write-out '%{http_code}' --max-time 20 \
-        --header "Authorization: Bearer $agent_token" \
-        "$backend_url/api/language-models/inference-engine-settings?node_id=$node_id")" || true
-    log_line "  inference-engine-settings answered ${answer_status:-nothing}"
-    if [ "$answer_status" != "200" ]; then
-        rm -f "$answer_file"
-        fail "The portal did not give this Mac exo's settings (answer: ${answer_status:-none}).
-Make sure the portal runs Trinity's newest version, then run this script again."
-    fi
-    cluster_key="$(plutil -extract cluster_key raw -o - "$answer_file")"
-    hugging_face_token="$(plutil -extract hugging_face_token raw -o - "$answer_file" 2>/dev/null || true)"
-    rm -f "$answer_file"
-
-    previous_exo_settings="$(cat "$exo_settings_file" 2>/dev/null || true)"
-    mkdir -p "$exo_folder" "$models_folder"
-    (
-        umask 077
-        cat >"$exo_settings_file" <<EOF
-# exo's settings on this Mac, written by setup-mac.sh node. Secrets: only $(id -un) can read this file.
-# Only exo with the same key joins this cluster; it also encrypts the traffic between the Macs.
-EXO_LIBP2P_NAMESPACE=$cluster_key
-# For gated models on Hugging Face; empty: public models only.
-HF_TOKEN=$hugging_face_token
-EXO_DEFAULT_MODELS_DIR=$models_folder
-EOF
-    )
-    success "exo's settings saved (only $(id -un) can read them)"
 }
 
 # The Thunderbolt network interfaces (Thunderbolt Bridge and each Thunderbolt port), one per line.
@@ -1253,11 +1196,6 @@ install_launch_daemon() {
     sudo launchctl bootstrap system "$plist_file"
 }
 
-remove_launch_daemon() {
-    sudo launchctl bootout "system/$1" 2>/dev/null || true
-    sudo rm -f "/Library/LaunchDaemons/$1.plist"
-}
-
 # macOS lets the GPU take about three quarters of the memory. Models may take all but 8 GB: Trinity's own
 # bookkeeping keeps models and instances from overfilling the Mac. Set again at every start of the Mac.
 set_gpu_memory_limit() {
@@ -1273,27 +1211,44 @@ set_gpu_memory_limit() {
         "$(launch_daemon_plist "$gpu_memory_daemon" /usr/sbin/sysctl "iogpu.wired_limit_mb=$limit_in_megabytes")"
 }
 
-# exo runs as this user, like the node-agent, from a small start script that reads its settings file
-# (so its secrets are not in the launchd plist). It keeps running across setup runs unless its version
-# or settings changed: restarting it would unload every model it runs.
-start_exo() {
-    local start_script="$exo_folder/start-exo.sh" when_unchanged="keep"
+# The start script and launchd file for exo. Not in ~/Library/LaunchAgents, so macOS does not start exo
+# by itself at login: the node-agent loads it (launchctl bootstrap) when language models are switched on
+# for this Mac, and unloads it when they are switched off. The node-agent also writes exo's settings
+# (the cluster key) and the Hugging Face token, which it gets from the backend with the agent token.
+write_exo_launch_files() {
+    local start_script="$exo_folder/start-exo.sh" plist_file="$exo_folder/$exo_launch_label.plist"
+    local files_before files_after
+    files_before="$(cat "$start_script" "$plist_file" 2>/dev/null || true)"
     cat >"$start_script" <<EOF
 #!/bin/bash
-# Starts exo with Trinity's settings. Written by setup-mac.sh node; started by launchd (com.trinity.exo).
+# Starts exo $exo_version with Trinity's settings. Written by setup-mac.sh; loaded by the node-agent
+# when language models are switched on for this Mac in the portal.
 set -euo pipefail
+settings_file="$exo_settings_file"
+if [ ! -f "\$settings_file" ]; then
+    echo "\$settings_file is missing: the node-agent writes it when language models are switched on." >&2
+    exit 1
+fi
 set -a
-source "$exo_settings_file"
+source "\$settings_file"
 set +a
-exec "$exo_folder/\$1/exo" --api-port $exo_api_port --libp2p-port $exo_cluster_port
+exec "$(exo_program)" --api-port $exo_api_port --libp2p-port $exo_cluster_port
 EOF
     chmod 755 "$start_script"
+    launch_agent_plist "$exo_launch_label" "$exo_folder" "$log_folder/exo.log" /bin/bash "$start_script" >"$plist_file"
+    plutil -lint "$plist_file" >/dev/null
+    files_after="$(cat "$start_script" "$plist_file")"
     allow_exo_through_firewall
-    [ "$previous_exo_settings" = "$(cat "$exo_settings_file")" ] || when_unchanged="restart"
-    install_launch_agent "com.trinity.exo" "$exo_folder" "$log_folder/exo.log" "$when_unchanged" \
-        /bin/bash "$start_script" "$exo_version"
-    wait_until "Waiting for exo to answer on this Mac" 180 exo_answers \
-        || warn "exo does not answer yet. See $(short_path "$log_folder/exo.log")"
+
+    if [ "$files_before" != "$files_after" ] && launch_agent_is_loaded "$exo_launch_label"; then
+        # Restarting unloads every model it runs; only for a new exo version or changed settings.
+        launchctl bootout "gui/$(id -u)/$exo_launch_label" 2>/dev/null || true
+        success "exo stopped to take the new version; the node-agent starts it again within a minute"
+    elif launch_agent_is_loaded "$exo_launch_label"; then
+        success "exo runs (language models are switched on for this Mac)"
+    else
+        success "exo is ready. It runs once language models are switched on for this Mac in Admin › Macs"
+    fi
 }
 
 # Like the node-agent: with the macOS firewall on, exo would wait for someone to click "Allow" before the
@@ -1305,39 +1260,14 @@ allow_exo_through_firewall() {
         unblock_in_firewall "$firewall" "$exo_folder/$exo_version/exo"
 }
 
-# For a Mac that ran language models before and was switched to "no" in its settings by hand.
-remove_language_models() {
-    if [ ! -f "$launch_agents_folder/com.trinity.exo.plist" ] && [ ! -f "/Library/LaunchDaemons/$exo_firewall_daemon.plist" ]; then
-        success "Not on this Mac"
-        return
-    fi
-    run "Stopping exo" stop_exo
-    run "Removing exo's firewall rule and GPU memory setting" remove_exo_system_settings
-    rm -rf "${exo_folder:?}"
-    success "exo removed"
-    [ ! -d "$models_folder" ] || note "Downloaded models stay in $(short_path "$models_folder"); delete the folder to free the space."
-}
-
-stop_exo() {
-    launchctl bootout "gui/$(id -u)/com.trinity.exo" 2>/dev/null || true
-    rm -f "$launch_agents_folder/com.trinity.exo.plist"
-}
-
-remove_exo_system_settings() {
-    remove_launch_daemon "$exo_firewall_daemon"
-    remove_launch_daemon "$gpu_memory_daemon"
-    sudo pfctl -q -a "$exo_firewall_anchor" -F all 2>/dev/null || true
-    sudo rm -f "$exo_firewall_rules"
-}
-
 # ── Start ────────────────────────────────────────────────────────────────────
 
 # core or node, wherever it stands among the options (start_script checks the arguments properly).
 what_to_set_up=""
 for argument in "$@"; do
     case "$argument" in
-        core) what_to_set_up=core total_steps=18 ;;
-        node) what_to_set_up=node total_steps=10 ;;
+        core) what_to_set_up=core total_steps=17 ;;
+        node) what_to_set_up=node total_steps=9 ;;
     esac
 done
 case "$what_to_set_up" in

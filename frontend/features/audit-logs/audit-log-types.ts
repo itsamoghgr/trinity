@@ -20,6 +20,7 @@ export type AuditAction =
   | "node.address_changed"
   | "node.join_code_replaced"
   | "node.backup_copy_set"
+  | "node.inference_engine_restarted"
   | "node.updated"
   | "node.removed"
   | "access_request.approved"

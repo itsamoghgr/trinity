@@ -122,7 +122,6 @@ services:
       # The first join code for Macs (setup-mac.sh node). Admins can replace it in the portal.
       NODE_JOIN_CODE: ${NODE_JOIN_CODE:-}
       # Optional: a Hugging Face token, for gated language models. Empty: public models only.
-      HUGGING_FACE_TOKEN: ${HUGGING_FACE_TOKEN:-}
       # json for the servers; console gives readable coloured lines (docker-compose.development.yml).
       LOG_FORMAT: ${LOG_FORMAT:-json}
       LOG_LEVEL: ${LOG_LEVEL:-INFO}

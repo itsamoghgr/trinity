@@ -9,7 +9,7 @@ admin rights.
 | --- | --- | --- |
 | `setup-mac-server.sh` | every Mac, first | Turns the Mac into an always-on server: name, no sleep, start after a power failure, automatic login, Remote Login, no automatic macOS updates. Ends with what IT needs to know. |
 | `setup-mac.sh core` | Mac #1 | Creates the `trinity-core` VM with the portal, backend and database, then makes Mac #1 a node too. Ends with the portal address, the first-admin link and the join code. |
-| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances. Asks once whether the Mac runs language models, and if so installs exo. |
+| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances, and exo, which runs language models once they are switched on for the Mac in the portal. |
 | `update.sh` | every Mac, Mac #1 first | Updates to a newer version (or back to an older one). On Mac #1 it backs up the database first. |
 | `database-backup.sh` | Mac #1 | `backup`, `list`, `restore FILE`, `schedule` (nightly at 03:00; `core` sets this up). Every backup is also copied to the other Macs. |
 | `release.sh` | the developer's computer | Makes a new version from `main` and puts it on GitHub, for `update.sh`. |
@@ -44,32 +44,35 @@ The portal is down for a few minutes during an update on Mac #1. Running instanc
 
 ## Language models (exo)
 
-`setup-mac.sh node` (and `core`, for Mac #1) asks once whether the Mac runs language models; the answer
-is kept in `~/.trinity/node-agent/.env` as `RUNS_LANGUAGE_MODELS`. With yes it:
+`setup-mac.sh node` (and `core`, for Mac #1) installs exo on every Mac, but leaves it off. Whether a Mac
+runs language models is switched in the portal: **Admin › Macs**, open the Mac, **Switch on**. Its
+node-agent starts exo within 30 seconds, and stops it again when it is switched off. The Mac's page also
+shows how exo is doing and has **Restart exo**. Setup does only what needs admin rights, once:
 
-- downloads exo 1.0.71 from GitHub, checks the file's SHA-256 against the one in the script, and copies
-  out only the command-line program (`~/.trinity/exo/1.0.71`): no app, no menu-bar icon, no automatic
-  updates. A new exo version comes with a Trinity release, never by itself.
-- asks the portal (with the Mac's agent token) for the cluster key and the Hugging Face token, and keeps
-  them in `~/.trinity/exo/exo.env`, readable only by this user. Only exo with the same cluster key joins
-  Trinity's cluster, and the key also encrypts the traffic between the Macs.
+- downloads exo 1.0.71 from GitHub, checks the file's SHA-256 against the one in the script and Apple's
+  signature, and copies out only the command-line program (`~/.trinity/exo/1.0.71`): no app, no menu-bar
+  icon, no automatic updates. A new exo version comes with a Trinity release, never by itself.
 - adds a firewall rule (pf, anchor `com.apple/trinity-exo`, loaded at every start by the LaunchDaemon
   `com.trinity.exo-firewall`): exo's API, port 52415, has no login, so it is open only on the Mac itself
   and on Thunderbolt, where the other Macs check it. The portal never talks to exo directly; it goes
   through the node-agent, with the agent token.
 - lets models use all but 8 GB of memory (`iogpu.wired_limit_mb`, set at every start by the
   LaunchDaemon `com.trinity.gpu-memory`; macOS's own limit is about three quarters).
-- runs exo as `com.trinity.exo`, with models in `~/.trinity/models`. Running the script again keeps exo
-  running (restarting it would unload its models) unless its version or settings changed.
+- writes exo's start script and launchd file (`com.trinity.exo`) into `~/.trinity/exo`, not into
+  `~/Library/LaunchAgents`: macOS never starts exo by itself, only the node-agent does.
+
+When exo is switched on, the node-agent fetches the cluster key and the Hugging Face token from the
+backend with its agent token and keeps them in `~/.trinity/exo`, readable only by this user. Only exo
+with the same cluster key joins Trinity's cluster, and the key also encrypts the traffic between the
+Macs. Models are downloaded to `~/.trinity/models`, and stay there when the Mac is switched off.
+
+The Hugging Face token, needed only for gated models such as Llama, is set in the portal under
+**Settings › System**. It is never shown again, and the Macs pick up a new one within 5 minutes.
 
 Big models can run across Macs connected with Thunderbolt 5 cables: one cable between every pair of
 Macs, and not in the Thunderbolt port next to Ethernet. For the fastest way (RDMA), turn RDMA on once
 on each Mac, by hand: shut it down, hold the power button for 10 seconds, choose Options, open
 Utilities › Terminal, run `rdma_ctl enable`, and restart. Every Mac must run exactly the same macOS version.
-
-To stop a Mac running models, set `RUNS_LANGUAGE_MODELS=false` in `~/.trinity/node-agent/.env` and run
-`setup-mac.sh node` again: exo, its firewall rule and the memory setting are removed. Downloaded models
-stay in `~/.trinity/models` until you delete the folder.
 
 ## Database backups
 

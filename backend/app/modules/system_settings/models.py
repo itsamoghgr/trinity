@@ -29,5 +29,7 @@ class SystemSettings(Base):
     # The secret that lets Trinity's Macs form one exo cluster (exo encrypts their traffic with it).
     # Made the first time a Mac asks; handed only to Macs, never shown in the portal.
     inference_engine_cluster_key: Mapped[str | None]
+    # For gated models: Hugging Face reads and downloads go with it. Set in Settings › System, never shown again.
+    hugging_face_token: Mapped[str | None]
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

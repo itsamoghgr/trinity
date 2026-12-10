@@ -1,4 +1,5 @@
-"""Builds the inference engine repository and service."""
+"""Builds the inference engine repository and service. One service for the whole node-agent: it keeps
+what the portal last said about language models on this Mac (the heartbeat and the endpoints share it)."""
 
 from functools import lru_cache
 
@@ -9,5 +10,4 @@ from app.modules.inference_engine.service import InferenceEngineService
 
 @lru_cache
 def get_inference_engine_service() -> InferenceEngineService:
-    settings = get_settings()
-    return InferenceEngineService(InferenceEngineRepository(settings), settings.runs_language_models)
+    return InferenceEngineService(InferenceEngineRepository(get_settings()))

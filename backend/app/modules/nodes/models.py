@@ -17,6 +17,10 @@ class Node(CreatedAndUpdatedAtColumns, Base):
         CheckConstraint("allocated_cpu_cores >= 0", name="allocated_cpu_cores_not_negative"),
         CheckConstraint("allocated_memory_in_gigabytes >= 0", name="allocated_memory_in_gigabytes_not_negative"),
         CheckConstraint("allocated_disk_in_gigabytes >= 0", name="allocated_disk_in_gigabytes_not_negative"),
+        CheckConstraint(
+            "inference_engine_state IN ('not_installed', 'off', 'starting', 'running', 'failed')",
+            name="inference_engine_state_allowed_values",
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -59,6 +63,14 @@ class Node(CreatedAndUpdatedAtColumns, Base):
     # Only on Mac #1: the ssh key it copies backups with. The other Macs let it in, restricted to
     # dropping backup files. A public key, so not a secret.
     backup_copy_public_key: Mapped[str | None]
+
+    # Language models: whether this Mac runs them, switched by an admin in the portal. The node-agent
+    # reads it from every heartbeat answer and starts or stops exo to match.
+    runs_language_models: Mapped[bool] = mapped_column(server_default=text("false"))
+    # What the node-agent reports about exo in every heartbeat; None until it reports (older agents never do).
+    inference_engine_state: Mapped[str | None]
+    inference_engine_version: Mapped[str | None]
+    inference_engine_problem: Mapped[str | None]
 
 
 class NodeJoinCode(Base):

@@ -141,7 +141,7 @@ async def test_a_gated_model_without_access_says_what_to_do(client, admin, fake_
 
     assert result["can_be_added"] is False
     assert result["is_gated"] is True
-    assert "HUGGING_FACE_TOKEN" in result["problems"][0]
+    assert "Settings › System" in result["problems"][0]
 
 
 async def test_a_gated_model_with_access_can_be_added(client, admin, fake_hugging_face):
