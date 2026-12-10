@@ -137,26 +137,32 @@ list_versions() {
 # ── Update ───────────────────────────────────────────────────────────────────
 
 # Going back to an older version: its code does not know the newer database tables, so the database
-# must go back too, to the backup made just before that version was replaced.
-restore_database_for_older_version() {
-    local target_version="$1" current_version="$2" backup_file
-    backup_file="$(newest_backup_matching "trinity-*-before-update-from-$target_version-*.dump")"
-    step "Putting the database back as it was with $target_version"
-    if [ -n "$backup_file" ]; then
-        note "The backup made when $target_version was replaced: $(basename "$backup_file")"
-        if [ "$dry_run" -eq 1 ]; then
-            run "Restoring $(basename "$backup_file")" true
-            return
-        fi
-        # It asks before it overwrites the database, so it stays on the screen.
-        run_in_view "Restoring $(basename "$backup_file")" \
-            bash "$trinity_folder/setup/database-backup.sh" restore "$backup_file" --leave-services-stopped
-    else
-        warn "There is no backup from when $target_version was replaced.
+# must go back too, to the backup made just before that version was replaced. Decided before anything
+# changes: sets backup_to_restore, or asks whether to go on without one.
+choose_backup_for_older_version() {
+    local target_version="$1"
+    backup_to_restore="$(newest_backup_matching "trinity-*-before-update-from-$target_version-*.dump")"
+    if [ -n "$backup_to_restore" ]; then
+        success "The database goes back too, to the backup made when $target_version was replaced:"
+        note "$(basename "$backup_to_restore")"
+        return
+    fi
+    warn "There is no backup from when $target_version was replaced.
 If the newer version changed the database tables, $target_version will not start. Then restore a
 backup from before the update by hand (setup/database-backup.sh list, then restore), and run this again."
-        ask_yes_or_no "Go on without restoring the database?" "no" || fail "Nothing was changed."
+    ask_yes_or_no "Go on without restoring the database?" "no" || fail "Nothing was changed."
+}
+
+restore_database_for_older_version() {
+    local target_version="$1"
+    step "Putting the database back as it was with $target_version"
+    if [ "$dry_run" -eq 1 ]; then
+        run "Restoring $(basename "$backup_to_restore")" true
+        return
     fi
+    # It asks before it overwrites the database, so it stays on the screen.
+    run_in_view "Restoring $(basename "$backup_to_restore")" \
+        bash "$trinity_folder/setup/database-backup.sh" restore "$backup_to_restore" --leave-services-stopped
 }
 
 update_to() {
@@ -179,8 +185,10 @@ update_to() {
             is_older=1
         fi
     fi
+    backup_to_restore=""
     if [ "$is_older" -eq 1 ]; then
         warn "Going back from $current_version to the older $target_version."
+        [ "$is_core" -eq 0 ] || choose_backup_for_older_version "$target_version"
     else
         success "Updating from $current_version to $target_version"
     fi
@@ -198,9 +206,10 @@ update_to() {
     else
         run "Checking out $target_version" git_in_trinity checkout --quiet --detach "$target_version"
     fi
-    rerun_hint="The folder holds $target_version now. To finish: setup/update.sh ${1}   To go back: setup/update.sh $current_version"
+    [ "$dry_run" -eq 1 ] \
+        || rerun_hint="The folder holds $target_version now. To finish: setup/update.sh ${1}   To go back: setup/update.sh $current_version"
 
-    [ "$is_older" -eq 0 ] || [ "$is_core" -eq 0 ] || restore_database_for_older_version "$target_version" "$current_version"
+    [ -z "$backup_to_restore" ] || restore_database_for_older_version "$target_version"
 
     local what_to_set_up=node
     [ "$is_core" -eq 0 ] || what_to_set_up=core
@@ -252,19 +261,23 @@ main() {
         return
     fi
 
-    # Steps: versions, backup (Mac #1), folder, (database back, when going back on Mac #1), setup.
+    # Steps: versions, backup (Mac #1), folder, database back (going back on Mac #1, with a backup), setup.
+    # Counted before the first step; "the newest version" is never older, so it needs no versions for this.
     total_steps=3
-    runs_trinity_core && total_steps=4
+    if runs_trinity_core; then
+        total_steps=4
+        if [ -n "$wanted_version" ] && is_numbered_version "$(installed_version)" && is_numbered_version "$wanted_version" \
+                && [ "$wanted_version" != "$(installed_version)" ] \
+                && [ "$(printf '%s\n%s\n' "$wanted_version" "$(installed_version)" | sort -V | head -n 1)" = "$wanted_version" ] \
+                && [ -n "$(newest_backup_matching "trinity-*-before-update-from-$wanted_version-*.dump")" ]; then
+            total_steps=5
+        fi
+    fi
     fetch_versions
     if [ -z "$wanted_version" ]; then
         wanted_version="$(numbered_versions_newest_first | head -n 1)"
         [ -n "$wanted_version" ] || fail "There are no versions yet.
 Make one with setup/release.sh, or install main: setup/update.sh main"
-    fi
-    if runs_trinity_core && is_numbered_version "$(installed_version)" && is_numbered_version "$wanted_version" \
-            && [ "$(printf '%s\n%s\n' "$wanted_version" "$(installed_version)" | sort -V | head -n 1)" = "$wanted_version" ] \
-            && [ "$wanted_version" != "$(installed_version)" ]; then
-        total_steps=5
     fi
     update_to "$wanted_version"
     finish
