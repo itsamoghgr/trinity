@@ -28,6 +28,7 @@ class AuditTargetType(StrEnum):
     ACCESS_REQUEST = "access_request"
     INSTANCE = "instance"
     SYSTEM_SETTINGS = "system_settings"
+    LANGUAGE_MODEL = "language_model"
 
 
 class AuditAction(StrEnum):
@@ -83,6 +84,10 @@ class AuditAction(StrEnum):
 
     # Details hold each changed setting's old and new value; target_id is empty.
     SYSTEM_SETTINGS_CHANGED = "system_settings.changed"
+
+    # Someone added a Hugging Face model to the library; details hold the pinned revision.
+    LANGUAGE_MODEL_ADDED = "language_model.added"
+    LANGUAGE_MODEL_REMOVED = "language_model.removed"
 
 
 class AuditLogEntryResponse(BaseModel):

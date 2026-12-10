@@ -3,6 +3,7 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
+  BrainCircuitIcon,
   HouseIcon,
   InboxIcon,
   MonitorIcon,
@@ -37,10 +38,18 @@ import { TrinityDots, TrinityWordmark } from "./trinity-logo"
 
 type NavigationItem = { title: string; href: string; icon: LucideIcon; badgeCount?: number }
 type AdminNavigationItem = NavigationItem & { permissionKey: PermissionKey }
+/** anyOfPermissionKeys: shown only to people with at least one of them. */
+type MainNavigationItem = NavigationItem & { anyOfPermissionKeys?: PermissionKey[] }
 
-const NAVIGATION_ITEMS: NavigationItem[] = [
+const NAVIGATION_ITEMS: MainNavigationItem[] = [
   { title: "Home", href: "/", icon: HouseIcon },
   { title: "Instances", href: "/instances", icon: ServerIcon },
+  {
+    title: "Models",
+    href: "/models",
+    icon: BrainCircuitIcon,
+    anyOfPermissionKeys: ["language_models.use", "language_models.add", "language_models.manage"],
+  },
   { title: "Settings", href: "/settings", icon: SettingsIcon },
 ]
 
@@ -79,6 +88,11 @@ export function AppSidebar() {
   const pathname = usePathname()
   const { data: myProfile } = useMyProfile()
   const pendingAccessRequestCount = usePendingAccessRequestCount()
+  const allowedMainItems = NAVIGATION_ITEMS.filter(
+    (item) =>
+      item.anyOfPermissionKeys === undefined ||
+      item.anyOfPermissionKeys.some((permissionKey) => myProfile?.permission_keys.includes(permissionKey))
+  )
   const allowedAdminItems = ADMIN_NAVIGATION_ITEMS.filter((item) =>
     myProfile?.permission_keys.includes(item.permissionKey)
   ).map((item) =>
@@ -105,7 +119,7 @@ export function AppSidebar() {
       <SidebarContent>
         <SidebarGroup>
           <SidebarGroupContent>
-            <NavigationLinks items={NAVIGATION_ITEMS} pathname={pathname} />
+            <NavigationLinks items={allowedMainItems} pathname={pathname} />
           </SidebarGroupContent>
         </SidebarGroup>
         {allowedAdminItems.length > 0 ? (

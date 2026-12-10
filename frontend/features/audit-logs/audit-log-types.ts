@@ -1,6 +1,6 @@
 /** Shapes from the backend's audit_logs module (backend/app/modules/audit_logs/schemas.py). */
 
-export type AuditTargetType = "user" | "role" | "node" | "access_request" | "instance" | "system_settings"
+export type AuditTargetType = "user" | "role" | "node" | "access_request" | "instance" | "system_settings" | "language_model"
 
 export type AuditAction =
   | "user.invited"
@@ -38,6 +38,8 @@ export type AuditAction =
   | "instance.automatically_failed"
   | "instance.removed_with_mac"
   | "system_settings.changed"
+  | "language_model.added"
+  | "language_model.removed"
 
 export type AuditLogEntry = {
   id: string

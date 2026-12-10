@@ -43,6 +43,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "instance.automatically_failed": "marked as failed (stuck)",
   "instance.removed_with_mac": "removed, with its Mac, instance",
   "system_settings.changed": "changed the",
+  "language_model.added": "added the language model",
+  "language_model.removed": "removed the language model",
 }
 
 function describeValue(value: unknown): string {

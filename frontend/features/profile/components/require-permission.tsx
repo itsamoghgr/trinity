@@ -4,11 +4,12 @@ import { LockIcon } from "lucide-react"
 
 import { EmptyState } from "@/components/shared/empty-state"
 
-import { useHasPermission } from "../profile-hooks"
+import { useHasAnyPermission } from "../profile-hooks"
 import type { PermissionKey } from "../profile-types"
 
 type RequirePermissionProps = {
-  permissionKey: PermissionKey
+  /** One permission, or a list of which any one is enough. */
+  permissionKey: PermissionKey | PermissionKey[]
   children: React.ReactNode
 }
 
@@ -17,7 +18,7 @@ type RequirePermissionProps = {
  * The backend refuses their requests anyway; this only replaces a page full of errors with a clear message.
  */
 export function RequirePermission({ permissionKey, children }: RequirePermissionProps) {
-  const hasPermission = useHasPermission(permissionKey)
+  const hasPermission = useHasAnyPermission(Array.isArray(permissionKey) ? permissionKey : [permissionKey])
 
   if (!hasPermission) {
     return (

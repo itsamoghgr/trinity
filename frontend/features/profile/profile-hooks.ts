@@ -30,6 +30,12 @@ export function useHasPermission(permissionKey: PermissionKey): boolean {
   return profile?.permission_keys.includes(permissionKey) ?? false
 }
 
+/** Whether I have at least one of the permissions. Like useHasPermission, only for a tidy screen. */
+export function useHasAnyPermission(permissionKeys: PermissionKey[]): boolean {
+  const { data: profile } = useMyProfile()
+  return permissionKeys.some((permissionKey) => profile?.permission_keys.includes(permissionKey) ?? false)
+}
+
 export function useMyQuota() {
   const session = useSession()
   return useQuery({

@@ -6,6 +6,7 @@ Each test runs inside one transaction that is rolled back at the end, so tests n
 Outside services are replaced by fakes that remember what was asked of them:
     FakeAuthRepository        Supabase Auth (invite links, bans, 2FA factors)
     FakeNodeAgent             the node-agent on a Mac (creating, starting, stopping, deleting VMs)
+    FakeHuggingFace           the Hugging Face API (model information and config.json files)
     queued_jobs               Celery jobs, recorded instead of sent to Redis
 
 Running the tests, from the backend folder, with the development Postgres started:
@@ -83,6 +84,8 @@ from app.modules.auth.repository import AuthRepository  # noqa: E402
 from app.modules.instances.dependencies import get_instance_repository, get_instance_service  # noqa: E402
 from app.modules.instances.models import Instance, InstanceImage, InstanceSshKey  # noqa: E402
 from app.modules.instances.service import InstanceService  # noqa: E402
+from app.modules.language_models.dependencies import get_language_model_repository  # noqa: E402
+from app.modules.language_models.repository import LanguageModelRepository  # noqa: E402
 from app.modules.nodes.dependencies import get_node_repository, get_node_service  # noqa: E402
 from app.modules.nodes.models import Node  # noqa: E402
 from app.modules.nodes.repository import NodeRepository  # noqa: E402
@@ -210,6 +213,73 @@ class FakeNodeAgentRepository(NodeRepository):
         return response
 
 
+class FakeHuggingFace:
+    """Stands in for the Hugging Face API. Models are added with add_model; others are "not found"."""
+
+    def __init__(self) -> None:
+        self.model_information_by_repository: dict[str, dict[str, Any]] = {}
+        # (repository, revision, file name) → the file's JSON. A missing file answers as not found.
+        self.json_files: dict[tuple[str, str, str], dict[str, Any]] = {}
+        # Repositories whose files are refused, like a gated model whose terms were not accepted.
+        self.repositories_without_file_access: set[str] = set()
+
+    def add_model(
+        self,
+        repository: str = "mlx-community/Qwen3-4B-4bit",
+        weights_size_in_bytes: int = 2 * 1024**3,
+        configuration: dict[str, Any] | None = None,
+        **information_changes: Any,
+    ) -> dict[str, Any]:
+        """A model like mlx-community/Qwen3-4B-4bit, which can be added; pass changes to make it otherwise."""
+        revision = information_changes.pop("sha", "4dcb3d101c2a062e5c1d4bb173588c54ea6c4d25")
+        information: dict[str, Any] = {
+            "id": repository,
+            "sha": revision,
+            "disabled": False,
+            "gated": False,
+            "library_name": "mlx",
+            "pipeline_tag": "text-generation",
+            "tags": ["mlx", "safetensors", "qwen3", "text-generation", "license:apache-2.0", "4-bit"],
+            "cardData": {"license": "apache-2.0"},
+            "siblings": [
+                {"rfilename": "config.json", "size": 937},
+                {"rfilename": "model.safetensors", "size": weights_size_in_bytes},
+                {"rfilename": "tokenizer.json", "size": 11_422_654},
+            ],
+        }
+        information.update(information_changes)
+        self.model_information_by_repository[repository.lower()] = information
+        self.json_files[(repository, revision, "config.json")] = (
+            configuration
+            if configuration is not None
+            else {
+                "model_type": "qwen3",
+                "quantization": {"group_size": 64, "bits": 4},
+                "max_position_embeddings": 40960,
+            }
+        )
+        return information
+
+
+class FakeHuggingFaceRepository(LanguageModelRepository):
+    """The real language models repository for the database; Hugging Face calls go to FakeHuggingFace."""
+
+    def __init__(self, database_session: AsyncSession, fake_hugging_face: FakeHuggingFace) -> None:
+        super().__init__(database_session)
+        self.fake_hugging_face = fake_hugging_face
+
+    async def fetch_hugging_face_model_information(self, hugging_face_repository: str) -> dict[str, Any] | None:
+        # Hugging Face finds a model whatever capitals are used.
+        return self.fake_hugging_face.model_information_by_repository.get(hugging_face_repository.lower())
+
+    async def fetch_hugging_face_json_file(
+        self, hugging_face_repository: str, revision: str, file_name: str
+    ) -> dict[str, Any] | None:
+        if hugging_face_repository in self.fake_hugging_face.repositories_without_file_access:
+            return None
+        return self.fake_hugging_face.json_files.get((hugging_face_repository, revision, file_name))
+
+
 # ── Database ─────────────────────────────────────────────────────────────────
 
 
@@ -257,6 +327,11 @@ def fake_node_agent() -> FakeNodeAgent:
 
 
 @pytest.fixture
+def fake_hugging_face() -> FakeHuggingFace:
+    return FakeHuggingFace()
+
+
+@pytest.fixture
 def queued_jobs(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
     """Jobs the app sent to Celery, as (job name, instance id), instead of sending them to Redis."""
     sent_jobs: list[tuple[str, str]] = []
@@ -282,6 +357,7 @@ async def client(
     database_session: AsyncSession,
     fake_auth_repository: FakeAuthRepository,
     fake_node_agent: FakeNodeAgent,
+    fake_hugging_face: FakeHuggingFace,
     queued_jobs: list[tuple[str, str]],
 ) -> AsyncIterator[httpx.AsyncClient]:
     async def use_test_database_session() -> AsyncIterator[AsyncSession]:
@@ -295,6 +371,9 @@ async def client(
     app.dependency_overrides[get_database_session] = use_test_database_session
     app.dependency_overrides[get_auth_repository] = lambda: fake_auth_repository
     app.dependency_overrides[get_node_repository] = lambda: FakeNodeAgentRepository(database_session, fake_node_agent)
+    app.dependency_overrides[get_language_model_repository] = lambda: FakeHuggingFaceRepository(
+        database_session, fake_hugging_face
+    )
     try:
         async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=TEST_SITE_URL) as test_client:
             yield test_client

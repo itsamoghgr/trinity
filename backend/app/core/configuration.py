@@ -29,6 +29,10 @@ class Settings(BaseSettings):
     # Kept for now, but the portal no longer offers it: private instances are reached from their own Mac.
     ssh_jump_username: str = "trinity-jump"
 
+    # A Hugging Face access token, for gated models (such as Llama) whose terms its account accepted.
+    # Empty: public models only; adding a gated model is refused with the reason.
+    hugging_face_token: str = ""
+
     # json: one JSON object per line, for the servers. console: readable coloured lines, for development.
     log_format: Literal["json", "console"] = "json"
     # The least important lines written: DEBUG, INFO, WARNING or ERROR.
