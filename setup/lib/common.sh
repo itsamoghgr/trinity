@@ -1,0 +1,506 @@
+# Shared helpers for the Trinity setup scripts: how they look, how they ask, how they log, and how they stop.
+# A script loads it with
+#
+#   source "$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/lib/common.sh"
+#
+# and then calls start_script once, before anything else is printed.
+#
+# Works with the bash 3.2 that comes with macOS (no associative arrays, no ${variable,,}, no read -t 0.5)
+# and with the newer bash inside trinity-core.
+
+# ── Settings a script may change before start_script ────────────────────────
+
+total_steps=0                 # "Step 3 of total_steps"
+rerun_hint="Running the script again is safe: what is already done is skipped."
+
+# ── State ────────────────────────────────────────────────────────────────────
+
+assume_yes=0                  # --yes: every question takes its answer from the environment or its default
+dry_run=0                     # --dry-run: run() only says what it would do
+step_number=0
+current_step=""
+log_file=""
+script_name=""
+script_started_at=$SECONDS
+failure_reported=0
+stopped_by_interrupt=0
+admin_rights_keeper_pid=""
+spinner_is_showing=0
+last_failed_command=""
+failure_is_warning=0          # set by try(): a failing command is shown as a warning, not an error
+
+# ── Terminal: colours and symbols ────────────────────────────────────────────
+
+if [ -t 1 ] && [ -z "${NO_COLOR:-}" ] && [ "${TERM:-dumb}" != "dumb" ]; then
+    screen_is_terminal=1
+    style_bold=$'\033[1m'
+    style_dim=$'\033[2m'
+    style_red=$'\033[31m'
+    style_green=$'\033[32m'
+    style_yellow=$'\033[33m'
+    style_reset=$'\033[0m'
+    clear_line=$'\r\033[K'
+else
+    screen_is_terminal=0
+    style_bold="" style_dim="" style_red="" style_green="" style_yellow="" style_reset="" clear_line=""
+fi
+
+case "${LC_ALL:-${LC_CTYPE:-${LANG:-}}}" in
+    *UTF-8* | *utf-8* | *UTF8* | *utf8*)
+        symbol_done="✓" symbol_warning="!" symbol_error="✗" symbol_question="?" symbol_arrow="›"
+        line_top="╭─" line_side="│" line_bottom="╰─" line_rule="─"
+        spinner_frames="⠋ ⠙ ⠹ ⠸ ⠼ ⠴ ⠦ ⠧ ⠇ ⠏"
+        ;;
+    *)
+        symbol_done="ok" symbol_warning="!" symbol_error="x" symbol_question="?" symbol_arrow=">"
+        line_top="+-" line_side="|" line_bottom="+-" line_rule="-"
+        spinner_frames="| / - \\"
+        ;;
+esac
+
+# ── Log file ─────────────────────────────────────────────────────────────────
+
+# Writes a line to the log file only (never to the screen), with the time in front, without colours,
+# and with the lines of a longer message indented under the first.
+log_line() {
+    [ -n "$log_file" ] || return 0
+    printf '%s  %s\n' "$(date '+%H:%M:%S')" "$*" \
+        | sed -e $'s/\033\\[[0-9;]*m//g' -e '2,$s/^/          /' >>"$log_file"
+}
+
+# Creates ~/.trinity/logs/setup/<script>-<date>-<time>.log and keeps the newest 20 of each script.
+open_log_file() {
+    local log_folder="$HOME/.trinity/logs/setup" old_log
+    mkdir -p "$log_folder"
+    log_file="$log_folder/$script_name-$(date '+%Y%m%d-%H%M%S').log"
+    : >"$log_file"
+    chmod 600 "$log_file"
+    # shellcheck disable=SC2012  # the names have no spaces; ls -t is the simple way to sort by time
+    ls -t "$log_folder/$script_name"-*.log 2>/dev/null | tail -n +21 | while read -r old_log; do
+        rm -f "$old_log"
+    done
+    {
+        printf 'Trinity %s\n' "$script_name"
+        printf 'Started:  %s\n' "$(date)"
+        printf 'Version:  %s\n' "$(trinity_version)"
+        printf 'User:     %s\n' "$(id -un)"
+        printf 'System:   %s\n' "$(describe_system)"
+        printf 'Options:  %s\n\n' "${script_options:-none}"
+    } >>"$log_file"
+}
+
+trinity_version() {
+    local trinity_folder
+    trinity_folder="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
+    if [ -f "$HOME/.trinity/installed-version" ]; then
+        cat "$HOME/.trinity/installed-version"
+    else
+        git -C "$trinity_folder" describe --tags --always 2>/dev/null || printf 'unknown'
+    fi
+}
+
+describe_system() {
+    if [ "$(uname -s)" = "Darwin" ]; then
+        printf 'macOS %s on %s' "$(sw_vers -productVersion)" "$(sysctl -n hw.model 2>/dev/null || uname -m)"
+    else
+        printf '%s %s' "$(uname -s)" "$(uname -r)"
+    fi
+}
+
+# ── Printing ─────────────────────────────────────────────────────────────────
+
+# banner "Title" "One line about what the script does"
+banner() {
+    local title="$1" description="${2:-}"
+    printf '\n  %s%sTrinity%s  %s%s%s\n' "$style_bold" "$style_red" "$style_reset" "$style_bold" "$title" "$style_reset"
+    [ -z "$description" ] || printf '  %s%s%s\n' "$style_dim" "$description" "$style_reset"
+    printf '  %sVersion %s   Log: %s%s\n' "$style_dim" "$(trinity_version)" "$(short_path "$log_file")" "$style_reset"
+}
+
+# step "What this step does"  →  "Step 3 of 9  What this step does"
+step() {
+    step_number=$((step_number + 1))
+    current_step="$*"
+    printf '\n  %s%sStep %d of %d%s  %s%s%s\n' \
+        "$style_bold" "$style_red" "$step_number" "$total_steps" "$style_reset" "$style_bold" "$*" "$style_reset"
+    log_line "── Step $step_number of $total_steps: $*"
+}
+
+# A heading without a number, for parts outside the numbered steps.
+say() {
+    current_step="$*"
+    printf '\n  %s%s%s %s%s\n' "$style_bold" "$style_red" "$symbol_arrow" "$*" "$style_reset"
+    log_line "── $*"
+}
+
+# A plain line under the current step.
+note() {
+    printf '    %s\n' "$*"
+    log_line "   $*"
+}
+
+# Something that worked or is already right.
+success() {
+    printf '    %s%s%s %s\n' "$style_green" "$symbol_done" "$style_reset" "$*"
+    log_line " ok $*"
+}
+
+# Something worth knowing that does not stop the script. Lines after the first are indented under it.
+warn() {
+    local first_line rest
+    first_line="${1%%$'\n'*}"
+    printf '    %s%s %s%s\n' "$style_yellow$style_bold" "$symbol_warning" "$first_line" "$style_reset"
+    if [ "$first_line" != "$1" ]; then
+        rest="${1#*$'\n'}"
+        printf '%s\n' "$rest" | sed -e 's/^ *//' -e 's/^/      /'
+    fi
+    log_line "  ! $1"
+}
+
+# Stops the script with a message saying what went wrong and, on the following lines, what to do.
+fail() {
+    stop_spinner
+    local first_line rest
+    first_line="${1%%$'\n'*}"
+    printf '\n    %s%s %s%s\n' "$style_red$style_bold" "$symbol_error" "$first_line" "$style_reset" >&2
+    if [ "$first_line" != "$1" ]; then
+        rest="${1#*$'\n'}"
+        printf '%s\n' "$rest" | sed -e 's/^ *//' -e 's/^/      /' >&2
+    fi
+    log_line "ERROR $1"
+    failure_reported=1
+    # 3 means "already explained": fail may run inside $(…), where failure_reported does not reach the script.
+    exit 3
+}
+
+# A box of names and values, for the summary at the end:
+#   summary_start "What IT needs to know"; summary_row "Name" "trinity-mac-1"; summary_end
+summary_start() {
+    printf '\n  %s%s %s%s %s\n' "$style_dim" "$line_top" "$style_reset$style_bold" "$1" "$style_reset"
+    log_line "── $1"
+}
+summary_row() {
+    printf '  %s%s%s %-26s %s\n' "$style_dim" "$line_side" "$style_reset" "$1" "$2"
+    log_line "   $1: $2"
+}
+summary_text() {
+    printf '  %s%s%s %s\n' "$style_dim" "$line_side" "$style_reset" "$*"
+    log_line "   $*"
+}
+summary_end() {
+    printf '  %s%s%s%s\n' "$style_dim" "$line_bottom" "$line_rule$line_rule$line_rule$line_rule$line_rule$line_rule" "$style_reset"
+}
+
+# 75 → "1m 15s", 8 → "8s"
+format_duration() {
+    local seconds="$1"
+    if [ "$seconds" -ge 60 ]; then
+        printf '%dm %02ds' $((seconds / 60)) $((seconds % 60))
+    else
+        printf '%ds' "$seconds"
+    fi
+}
+
+# The last line of a script: how long it took and where the log is.
+finish() {
+    printf '\n  %s%s%s %sFinished in %s.%s %sLog: %s%s\n\n' \
+        "$style_green$style_bold" "$symbol_done" "$style_reset" "$style_bold" \
+        "$(format_duration $((SECONDS - script_started_at)))" "$style_reset" \
+        "$style_dim" "$(short_path "$log_file")" "$style_reset"
+    log_line "Finished after $(format_duration $((SECONDS - script_started_at)))"
+}
+
+# /Users/panda/.trinity/x → ~/.trinity/x
+short_path() {
+    local home_marker="~"
+    case "$1" in
+        "$HOME"/*) printf '%s%s' "$home_marker" "${1#"$HOME"}" ;;
+        *) printf '%s' "$1" ;;
+    esac
+}
+
+# ── Spinner ──────────────────────────────────────────────────────────────────
+
+spinner_frame_number=0
+# show_spinner "What is happening" seconds_so_far
+show_spinner() {
+    [ "$screen_is_terminal" -eq 1 ] || return 0
+    # shellcheck disable=SC2086  # split the frames on purpose
+    set -- "$1" "$2" $spinner_frames
+    local description="$1" seconds="$2" frame_count=$(($# - 2)) frame_index
+    frame_index=$((spinner_frame_number % frame_count + 3))
+    spinner_frame_number=$((spinner_frame_number + 1))
+    printf '%s    %s%s%s %s %s%s%s' "$clear_line" "$style_red" "${!frame_index}" "$style_reset" \
+        "$description" "$style_dim" "$(format_duration "$seconds")" "$style_reset"
+    spinner_is_showing=1
+}
+
+stop_spinner() {
+    [ "$spinner_is_showing" -eq 1 ] || return 0
+    printf '%s' "$clear_line"
+    spinner_is_showing=0
+}
+
+# ── Running commands ─────────────────────────────────────────────────────────
+
+# run "What it does" command arguments…
+# Runs the command with its output going to the log file, shows a spinner meanwhile, then ✓ or ✗.
+# On failure it shows the command's last lines and returns its exit status (so set -e stops the script,
+# unless the caller handles it: run … || warn …).
+# Never pass a password as an argument: the command line goes to the log file.
+run() {
+    local description="$1"
+    shift
+    log_line "  \$ $*"
+    if [ "$dry_run" -eq 1 ]; then
+        printf '    %s%s would%s %s\n' "$style_dim" "$symbol_arrow" "$style_reset" "$description"
+        return 0
+    fi
+
+    local output_file started_at=$SECONDS exit_status=0 command_pid
+    output_file="$(mktemp "${TMPDIR:-/tmp}/trinity-run.XXXXXX")"
+    "$@" >"$output_file" 2>&1 </dev/null &
+    command_pid=$!
+    while kill -0 "$command_pid" 2>/dev/null; do
+        show_spinner "$description" $((SECONDS - started_at))
+        sleep 0.1
+    done
+    wait "$command_pid" || exit_status=$?
+    stop_spinner
+
+    sed 's/^/     | /' "$output_file" >>"${log_file:-/dev/null}"
+    local took=$((SECONDS - started_at)) took_text=""
+    [ "$took" -lt 3 ] || took_text=" $style_dim($(format_duration "$took"))$style_reset"
+    if [ "$exit_status" -eq 0 ]; then
+        printf '    %s%s%s %s%s\n' "$style_green" "$symbol_done" "$style_reset" "$description" "$took_text"
+        log_line " ok $description"
+    elif [ "$failure_is_warning" -eq 1 ]; then
+        printf '    %s%s %s: did not work%s\n' "$style_yellow$style_bold" "$symbol_warning" "$description" "$style_reset"
+        if [ -s "$output_file" ]; then
+            tail -n 4 "$output_file" | sed "s/^/      $style_dim| /;s/\$/$style_reset/"
+        fi
+        log_line "DID NOT WORK ($exit_status) $description"
+    else
+        printf '    %s%s %s%s\n' "$style_red$style_bold" "$symbol_error" "$description" "$style_reset" >&2
+        if [ -s "$output_file" ]; then
+            tail -n 12 "$output_file" | sed "s/^/      $style_dim| /;s/\$/$style_reset/" >&2
+        fi
+        log_line "FAILED ($exit_status) $description"
+        last_failed_command="$description"
+    fi
+    rm -f "$output_file"
+    return "$exit_status"
+}
+
+# try "What it does" command arguments…  Like run, but a failure is a yellow warning, not an error.
+# Always follow it with what to do instead: try "Turning on X" … || warn "Turn it on by hand: …"
+try() {
+    local exit_status=0
+    failure_is_warning=1
+    run "$@" || exit_status=$?
+    failure_is_warning=0
+    return "$exit_status"
+}
+
+# wait_until "What it waits for" seconds command arguments…
+# Runs the command every 2 seconds until it succeeds, with a spinner and the time so far.
+# Returns 1 when it has not succeeded within the given seconds.
+wait_until() {
+    local description="$1" timeout_in_seconds="$2" started_at=$SECONDS elapsed next_try_at=$SECONDS
+    shift 2
+    log_line "  waiting (at most ${timeout_in_seconds}s): $description"
+    while :; do
+        elapsed=$((SECONDS - started_at))
+        if [ "$SECONDS" -ge "$next_try_at" ]; then
+            if "$@" >/dev/null 2>&1; then
+                break
+            fi
+            next_try_at=$((SECONDS + 2))
+        fi
+        if [ "$elapsed" -ge "$timeout_in_seconds" ]; then
+            stop_spinner
+            printf '    %s%s %s: no answer after %s%s\n' "$style_yellow$style_bold" "$symbol_warning" \
+                "$description" "$(format_duration "$elapsed")" "$style_reset"
+            log_line "  gave up waiting after ${elapsed}s: $description"
+            return 1
+        fi
+        show_spinner "$description" "$elapsed"
+        sleep 0.2
+    done
+    stop_spinner
+    success "$description $style_dim($(format_duration $((SECONDS - started_at))))$style_reset"
+}
+
+# ── Questions ────────────────────────────────────────────────────────────────
+
+# answer="$(ask "Question" "default" [ENVIRONMENT_VARIABLE])"
+# The answer comes from the environment variable when it is set, else from the person, else the default.
+# With --yes (or when there is no terminal to ask on) the default is taken; with no default that stops the script.
+ask() {
+    local question="$1" default="${2:-}" variable_name="${3:-}" answer=""
+    if [ -n "$variable_name" ] && [ -n "${!variable_name:-}" ]; then
+        answer="${!variable_name}"
+        printf '    %s%s%s %s %s%s%s\n' "$style_red" "$symbol_question" "$style_reset" "$question" \
+            "$style_bold" "$answer" "$style_reset" >&2
+        log_line "  ? $question → $answer (from $variable_name)"
+        printf '%s' "$answer"
+        return 0
+    fi
+    if [ "$assume_yes" -eq 1 ]; then
+        if [ -z "$default" ]; then
+            local hint=""
+            [ -z "$variable_name" ] || hint=" Set $variable_name."
+            fail "\"$question\" has no default answer, so it cannot be skipped with --yes.$hint"
+        fi
+        printf '    %s%s%s %s %s%s%s\n' "$style_red" "$symbol_question" "$style_reset" "$question" \
+            "$style_bold" "$default" "$style_reset" >&2
+        log_line "  ? $question → $default (default, --yes)"
+        printf '%s' "$default"
+        return 0
+    fi
+    local prompt="    $style_red$symbol_question$style_reset $question"
+    [ -z "$default" ] || prompt="$prompt $style_dim[$default]$style_reset"
+    read -r -p "$prompt: " answer || true
+    answer="${answer:-$default}"
+    log_line "  ? $question → $answer"
+    printf '%s' "$answer"
+}
+
+# ask_yes_or_no "Question" "yes|no" [ENVIRONMENT_VARIABLE]  → succeeds for yes.
+ask_yes_or_no() {
+    local answer
+    while :; do
+        answer="$(ask "$1 (yes/no)" "$2" "${3:-}")"
+        case "$answer" in
+            y | yes | Y | Yes | YES) return 0 ;;
+            n | no | N | No | NO) return 1 ;;
+        esac
+        # From an environment variable or --yes a wrong answer would ask forever.
+        [ "$assume_yes" -eq 0 ] && { [ -z "${3:-}" ] || [ -z "${!3:-}" ]; } \
+            || fail "\"$answer\" is not yes or no${3:+ (from $3)}."
+        note "Please answer yes or no."
+    done
+}
+
+# answer="$(ask_secret "Question")"  Not shown while typing, and never written to the log.
+ask_secret() {
+    local question="$1" answer=""
+    [ "$assume_yes" -eq 0 ] || fail "\"$question\" needs someone to type it, so it cannot be answered with --yes."
+    read -r -s -p "    $style_red$symbol_question$style_reset $question $style_dim(not shown while typing)$style_reset: " answer || true
+    printf '\n' >&2
+    log_line "  ? $question → (not logged)"
+    printf '%s' "$answer"
+}
+
+# ── Admin rights ─────────────────────────────────────────────────────────────
+
+# Asks for this user's password once, with a prompt that says whose password it is, and keeps admin
+# rights until the script ends, so sudo does not stop to ask again halfway through (or behind a spinner).
+keep_admin_rights() {
+    [ -z "$admin_rights_keeper_pid" ] || return 0
+    local this_user
+    this_user="$(id -un)"
+    if [ "$assume_yes" -eq 1 ] && ! sudo -n true 2>/dev/null; then
+        fail "Admin rights are needed, and with --yes there is no one to type the password.
+Run \"sudo -v\" first, then this script within 5 minutes."
+    fi
+    export SUDO_PROMPT="    $symbol_question Password for $this_user (your login password on this Mac): "
+    if ! sudo -n true 2>/dev/null; then
+        note "Admin rights are needed for the system settings; macOS asks for the password once."
+    fi
+    sudo -v || fail "$this_user needs to be an admin of this Mac.
+System Settings › Users & Groups › $this_user › Allow this user to administer this computer."
+    log_line "  admin rights granted"
+    # Renews the admin rights every minute until this script ends.
+    ( while kill -0 "$$" 2>/dev/null; do sudo -n -v 2>/dev/null; sleep 60; done ) >/dev/null 2>&1 &
+    admin_rights_keeper_pid=$!
+}
+
+# ── Options ──────────────────────────────────────────────────────────────────
+
+# handle_common_option "$1"  → succeeds when it was one of the options every script knows.
+# Scripts call it from their own option loop; --help calls the script's own show_usage.
+handle_common_option() {
+    case "$1" in
+        -h | --help) show_usage; exit 0 ;;
+        -y | --yes) assume_yes=1 ;;
+        --dry-run) dry_run=1 ;;
+        *) return 1 ;;
+    esac
+}
+
+# ── Start and stop ───────────────────────────────────────────────────────────
+
+# reject_arguments "What is wrong"  For a wrong command line: says so with the usage, before any log exists.
+reject_arguments() {
+    printf '%s%s %s%s\n\n' "$style_red$style_bold" "$symbol_error" "$1" "$style_reset" >&2
+    show_usage >&2
+    exit 2
+}
+
+on_error() {
+    last_failed_command="${last_failed_command:-$BASH_COMMAND}"
+}
+
+on_interrupt() {
+    stopped_by_interrupt=1
+    exit 130
+}
+
+on_exit() {
+    local exit_status=$?
+    stop_spinner
+    if [ -n "$admin_rights_keeper_pid" ]; then
+        kill "$admin_rights_keeper_pid" 2>/dev/null || true
+    fi
+    [ "$exit_status" -ne 0 ] || return 0
+    [ "$exit_status" -ne 3 ] || failure_reported=1
+
+    local where=""
+    [ -z "$current_step" ] || where=" during \"$current_step\""
+    if [ "$stopped_by_interrupt" -eq 1 ]; then
+        printf '\n\n    %s%s Stopped%s.%s\n' "$style_yellow$style_bold" "$symbol_warning" "$where" "$style_reset" >&2
+        log_line "Stopped by Ctrl-C$where"
+    elif [ "$failure_reported" -eq 0 ]; then
+        printf '\n    %s%s Stopped%s.%s\n' "$style_red$style_bold" "$symbol_error" "$where" "$style_reset" >&2
+        [ -z "$last_failed_command" ] || printf '      This failed: %s\n' "$last_failed_command" >&2
+        log_line "Stopped$where (exit $exit_status). Last failure: ${last_failed_command:-unknown}"
+    fi
+    [ -z "$log_file" ] || printf '      Full log: %s\n' "$(short_path "$log_file")" >&2
+    printf '      %s\n\n' "$rerun_hint" >&2
+}
+
+# start_script "script name" "Title" "One line about it" "$@"
+# Reads the common options, opens the log file, sets up stopping cleanly, and prints the banner.
+# The script's own arguments are left in the array script_arguments. A script that takes some defines
+# check_script_arguments, which runs before anything is printed and stops on a wrong one (with
+# reject_arguments); without it, any argument other than the common options is refused.
+start_script() {
+    script_name="$1"
+    local title="$2" description="$3"
+    shift 3
+    script_options="$*"
+    script_arguments=()
+    local argument
+    for argument in "$@"; do
+        handle_common_option "$argument" || script_arguments+=("$argument")
+    done
+    if declare -F check_script_arguments >/dev/null; then
+        check_script_arguments ${script_arguments[@]+"${script_arguments[@]}"}
+    elif [ "${#script_arguments[@]}" -gt 0 ]; then
+        reject_arguments "Unknown option: ${script_arguments[0]}"
+    fi
+    # Nobody at a terminal to answer: take the defaults, as with --yes.
+    if [ ! -t 0 ] && [ "$assume_yes" -eq 0 ]; then
+        assume_yes=1
+    fi
+
+    open_log_file
+    trap on_exit EXIT
+    trap on_interrupt INT TERM
+    set -o errtrace
+    trap on_error ERR
+    banner "$title" "$description"
+    [ "$dry_run" -eq 0 ] || warn "Dry run: nothing is changed, the script only says what it would do."
+    [ "$assume_yes" -eq 0 ] || note "${style_dim}Answering every question with its default (--yes or no terminal).$style_reset"
+}
