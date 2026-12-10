@@ -136,6 +136,9 @@ $(git_in_trinity status --short)"
     [ "$(git_in_trinity rev-parse HEAD)" = "$(git_in_trinity rev-parse origin/main)" ] \
         || fail "main here and main on GitHub differ. Push (or pull) first: git push origin main"
     success "main is committed and the same as on GitHub"
+    [ -n "$(git_in_trinity config user.email || true)" ] \
+        || fail "git does not know who you are, so it cannot commit the release.
+Set it for this folder: git -C $trinity_folder config user.name \"Your Name\"; git -C $trinity_folder config user.email you@example.com"
 
     # The changes are everything since the last version of any kind, so the first numbered version
     # lists what came after the last dated one.
@@ -218,18 +221,30 @@ make_version() {
     summary_end
     ask_yes_or_no "Make $tag and push it to GitHub?" "yes" || fail "Nothing was made."
 
-    run "Writing $version into the backend" set_python_project_version "$trinity_folder/backend" trinity-backend "$version"
-    run "Writing $version into the node-agent" set_python_project_version "$trinity_folder/node-agent" trinity-node-agent "$version"
+    run "Writing $version into the backend" set_python_project_version "$trinity_folder/backend" trinity-backend "$version" \
+        || put_version_files_back
+    run "Writing $version into the node-agent" set_python_project_version "$trinity_folder/node-agent" trinity-node-agent "$version" \
+        || put_version_files_back
     run "Writing $version into the portal" \
-        sh -c 'cd "$1" && npm version "$2" --no-git-tag-version --allow-same-version' sh "$trinity_folder/frontend" "$version"
-    run "Adding the release notes (Settings › About)" add_release_notes "$version" "$changes"
-    run "Committing \"Release $version\" and tagging $tag" commit_and_tag
+        sh -c 'cd "$1" && npm version "$2" --no-git-tag-version --allow-same-version' sh "$trinity_folder/frontend" "$version" \
+        || put_version_files_back
+    run "Adding the release notes (Settings › About)" add_release_notes "$version" "$changes" || put_version_files_back
+    run "Committing \"Release $version\" and tagging $tag" commit_and_tag || put_version_files_back
     [ "$dry_run" -eq 1 ] || rerun_hint="The release commit and $tag exist only here so far. Push them: git push origin main $tag"
 }
 
+version_files=(backend/pyproject.toml backend/uv.lock node-agent/pyproject.toml node-agent/uv.lock
+    frontend/package.json frontend/package-lock.json frontend/release-notes.json)
+
+# A step of making the version failed: the files go back as they were, so nothing half-made stays behind.
+put_version_files_back() {
+    git_in_trinity reset --quiet -- "${version_files[@]}" 2>/dev/null || true
+    git_in_trinity checkout --quiet -- "${version_files[@]}" 2>/dev/null || true
+    fail "No version was made: the version numbers and release notes were put back as they were."
+}
+
 commit_and_tag() {
-    git_in_trinity add backend/pyproject.toml backend/uv.lock node-agent/pyproject.toml node-agent/uv.lock \
-        frontend/package.json frontend/package-lock.json frontend/release-notes.json
+    git_in_trinity add "${version_files[@]}"
     git_in_trinity commit --quiet --message "Release $version"
     git_in_trinity tag --annotate "$tag" --message "Trinity $version
 
