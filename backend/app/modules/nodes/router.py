@@ -14,6 +14,8 @@ from app.modules.instances.dependencies import get_instance_service
 from app.modules.instances.service import InstanceService
 from app.modules.nodes.dependencies import get_agent_token, get_node_service
 from app.modules.nodes.schemas import (
+    BackupCopyPlan,
+    BackupCopySettingsRequest,
     HeartbeatRequest,
     NodeJoinCodeResponse,
     NodeJoinRequest,
@@ -107,3 +109,24 @@ async def record_heartbeat(
 ):
     """Called by the node-agent on the Mac, with its agent token instead of a user login."""
     return await node_service.record_heartbeat(node_id, agent_token, report)
+
+
+@router.put("/{node_id}/backup-copy", response_model=BackupCopyPlan)
+async def set_backup_copy_settings(
+    node_id: uuid.UUID,
+    request: BackupCopySettingsRequest,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    node_service: NodeServiceDependency,
+):
+    """Called by setup-mac.sh with the Mac's agent token: the user it runs as (and on Mac #1 its copying key)."""
+    return await node_service.set_backup_copy_settings(node_id, agent_token, request)
+
+
+@router.get("/{node_id}/backup-copy", response_model=BackupCopyPlan)
+async def get_backup_copy_plan(
+    node_id: uuid.UUID,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    node_service: NodeServiceDependency,
+):
+    """Called with a Mac's agent token: the other Macs to copy database backups to, and whose copies to let in."""
+    return await node_service.get_backup_copy_plan(node_id, agent_token)

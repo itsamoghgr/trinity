@@ -19,6 +19,7 @@ export type AuditAction =
   | "node.joined"
   | "node.address_changed"
   | "node.join_code_replaced"
+  | "node.backup_copy_set"
   | "node.updated"
   | "node.removed"
   | "access_request.approved"

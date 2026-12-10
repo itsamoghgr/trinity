@@ -17,6 +17,10 @@ from app.modules.audit_logs.service import AuditLogService
 from app.modules.nodes.models import Node, NodeJoinCode
 from app.modules.nodes.repository import NodeRepository
 from app.modules.nodes.schemas import (
+    BackupCopyDestination,
+    BackupCopyPlan,
+    BackupCopySender,
+    BackupCopySettingsRequest,
     CapacityRequest,
     HeartbeatRequest,
     InstanceNetwork,
@@ -196,6 +200,63 @@ class NodeService:
             await self.audit_log_service.record(
                 None, AuditAction.NODE_ADDRESS_CHANGED, node.id, node.name, described_changes
             )
+
+    # ── Copying database backups between Macs ────────────────────────────────
+
+    async def set_backup_copy_settings(
+        self, node_id: uuid.UUID, agent_token: str | None, request: BackupCopySettingsRequest
+    ) -> BackupCopyPlan:
+        """setup-mac.sh on a Mac: the user it runs as, and on Mac #1 the key it copies backups with."""
+        node = await self._get_node_with_agent_token(node_id, agent_token)
+        values_before = {
+            "backup_copy_username": node.backup_copy_username,
+            "sends_backup_copies": node.backup_copy_public_key is not None,
+        }
+        node.backup_copy_username = request.username
+        public_key_changed = request.public_key is not None and request.public_key != node.backup_copy_public_key
+        if request.public_key is not None:
+            node.backup_copy_public_key = request.public_key
+        saved_node = await self.node_repository.save_node(node)
+
+        values_after = {
+            "backup_copy_username": saved_node.backup_copy_username,
+            "sends_backup_copies": saved_node.backup_copy_public_key is not None,
+        }
+        described_changes = self.audit_log_service.describe_changes(values_before, values_after)
+        if public_key_changed and "sends_backup_copies" not in described_changes:
+            # A public key, but long and meaningless in the log: only that it changed.
+            described_changes["backup_copy_public_key"] = {"from": "an older key", "to": "a new key"}
+        if described_changes:
+            await self.audit_log_service.record(
+                None, AuditAction.NODE_BACKUP_COPY_SET, saved_node.id, saved_node.name, described_changes
+            )
+        return await self._backup_copy_plan_for(saved_node)
+
+    async def get_backup_copy_plan(self, node_id: uuid.UUID, agent_token: str | None) -> BackupCopyPlan:
+        """database-backup.sh on Mac #1 (where to copy to), setup-mac.sh on the others (whose key to let in)."""
+        return await self._backup_copy_plan_for(await self._get_node_with_agent_token(node_id, agent_token))
+
+    async def _backup_copy_plan_for(self, this_node: Node) -> BackupCopyPlan:
+        other_nodes = [node for node in await self.node_repository.list_nodes() if node.id != this_node.id]
+        return BackupCopyPlan(
+            # Macs that told which user they run as; those that did not (set up before this) are left out
+            # until setup-mac.sh node runs on them again.
+            destinations=[
+                BackupCopyDestination(
+                    name=node.name,
+                    address=node.public_address,
+                    username=node.backup_copy_username,
+                    is_online=self._has_recent_heartbeat(node) and node.status != NodeStatus.MAINTENANCE,
+                )
+                for node in other_nodes
+                if node.backup_copy_username is not None
+            ],
+            senders=[
+                BackupCopySender(name=node.name, public_key=node.backup_copy_public_key)
+                for node in other_nodes
+                if node.backup_copy_public_key is not None
+            ],
+        )
 
     async def authenticate_agent(self, node_id: uuid.UUID, agent_token: str | None) -> NodeResponse:
         """For requests a Mac makes with its agent token instead of a user login."""

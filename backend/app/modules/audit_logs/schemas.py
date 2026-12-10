@@ -56,6 +56,8 @@ class AuditAction(StrEnum):
     NODE_REMOVED = "node.removed"
     # An admin made a new join code; target_id is empty.
     NODE_JOIN_CODE_REPLACED = "node.join_code_replaced"
+    # setup-mac.sh set how database backups are copied to or from this Mac; no actor.
+    NODE_BACKUP_COPY_SET = "node.backup_copy_set"
 
     ACCESS_REQUEST_APPROVED = "access_request.approved"
     ACCESS_REQUEST_REJECTED = "access_request.rejected"

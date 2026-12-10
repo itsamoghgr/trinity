@@ -24,6 +24,7 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "node.joined": "added with the join code: Mac",
   "node.address_changed": "followed the new address of Mac",
   "node.join_code_replaced": "made a new",
+  "node.backup_copy_set": "set up database backup copies on Mac",
   "node.updated": "changed Mac",
   "node.removed": "removed Mac",
   "access_request.approved": "approved the access request of",

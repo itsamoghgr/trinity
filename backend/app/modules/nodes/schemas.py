@@ -151,6 +151,47 @@ class NodeJoinRequest(NodeRegistrationRequest):
     join_code: str
 
 
+# ── Copying database backups between Macs (setup-mac.sh, database-backup.sh) ─
+
+
+# The macOS short name of the user that runs Trinity on a Mac.
+MacUsername = Annotated[str, StringConstraints(strip_whitespace=True, pattern=r"^[A-Za-z_][A-Za-z0-9_.-]{0,31}$")]
+# One ssh-ed25519 public key line, with an optional comment.
+Ed25519PublicKey = Annotated[
+    str, StringConstraints(strip_whitespace=True, max_length=400, pattern=r"^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [^\n]*)?$")
+]
+
+
+class BackupCopySettingsRequest(BaseModel):
+    """Sent by setup-mac.sh on every Mac. public_key only by Mac #1 (setup-mac.sh core); left out, it stays as it is."""
+
+    username: MacUsername
+    public_key: Ed25519PublicKey | None = None
+
+
+class BackupCopyDestination(BaseModel):
+    """Another Mac that keeps copies of the database backups."""
+
+    name: str
+    address: str
+    username: str
+    is_online: bool
+
+
+class BackupCopySender(BaseModel):
+    """A Mac that copies its database backups here (Mac #1), with the key it uses."""
+
+    name: str
+    public_key: str
+
+
+class BackupCopyPlan(BaseModel):
+    """What one Mac needs: where to copy its backups to, and whose copies to let in. Never itself."""
+
+    destinations: list[BackupCopyDestination]
+    senders: list[BackupCopySender]
+
+
 # ── Messages between the backend and a node-agent ────────────────────────────
 
 

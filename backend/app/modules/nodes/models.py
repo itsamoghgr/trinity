@@ -53,6 +53,13 @@ class Node(CreatedAndUpdatedAtColumns, Base):
     agent_version: Mapped[str | None]
     last_heartbeat_at: Mapped[datetime | None]
 
+    # Copying database backups between Macs (setup-mac.sh sends both, with the agent token).
+    # The macOS user this Mac runs Trinity as: Mac #1 copies backups to it over ssh.
+    backup_copy_username: Mapped[str | None]
+    # Only on Mac #1: the ssh key it copies backups with. The other Macs let it in, restricted to
+    # dropping backup files. A public key, so not a secret.
+    backup_copy_public_key: Mapped[str | None]
+
 
 class NodeJoinCode(Base):
     """The code that lets a Mac add itself to Trinity (setup-mac.sh node). Only ever one row:

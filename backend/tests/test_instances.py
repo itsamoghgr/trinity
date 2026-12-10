@@ -1276,3 +1276,123 @@ async def test_a_started_instance_gets_its_ports_again(
     await background_instance_service.run_start_job(instance_id)
 
     assert fake_node_agent.open_ports[(node_name, f"trinity-{instance_id}")] == [5432]
+
+
+# ── Copying database backups between Macs ────────────────────────────────────
+
+
+def backup_copy_url(node: Node) -> str:
+    return f"/api/nodes/{node.id}/backup-copy"
+
+
+def agent_headers(node: Node) -> dict[str, str]:
+    return {"Authorization": f"Bearer {node.agent_token}"}
+
+
+async def test_mac_one_copies_to_the_macs_that_said_their_user(client, make_node):
+    mac_one = await make_node("mac-studio-1")
+    mac_two = await make_node("mac-studio-2")
+    await make_node("mac-studio-3")  # set up before backup copies: no user yet, so left out
+    copying_key = make_ed25519_public_key("trinity-backup-copy-from-mac-studio-1")
+
+    await client.put(backup_copy_url(mac_one), json={"username": "panda", "public_key": copying_key},
+                     headers=agent_headers(mac_one))
+    await client.put(backup_copy_url(mac_two), json={"username": "studio"}, headers=agent_headers(mac_two))
+    plan = await client.get(backup_copy_url(mac_one), headers=agent_headers(mac_one))
+
+    assert plan.status_code == 200
+    assert plan.json()["destinations"] == [
+        {"name": "mac-studio-2", "address": "mac-studio-2.test", "username": "studio", "is_online": True}
+    ]
+    assert plan.json()["senders"] == []
+
+
+async def test_other_macs_learn_the_key_of_mac_one(client, make_node):
+    mac_one = await make_node("mac-studio-1")
+    mac_two = await make_node("mac-studio-2")
+    copying_key = make_ed25519_public_key("trinity-backup-copy-from-mac-studio-1")
+    await client.put(backup_copy_url(mac_one), json={"username": "panda", "public_key": copying_key},
+                     headers=agent_headers(mac_one))
+
+    plan = await client.put(backup_copy_url(mac_two), json={"username": "studio"}, headers=agent_headers(mac_two))
+
+    assert plan.status_code == 200
+    assert plan.json()["senders"] == [{"name": "mac-studio-1", "public_key": copying_key}]
+    assert plan.json()["destinations"] == [
+        {"name": "mac-studio-1", "address": "mac-studio-1.test", "username": "panda", "is_online": True}
+    ]
+
+
+async def test_a_single_mac_has_nowhere_to_copy_to(client, make_node):
+    mac_one = await make_node("mac-studio-1")
+
+    plan = await client.put(
+        backup_copy_url(mac_one),
+        json={"username": "panda", "public_key": make_ed25519_public_key()},
+        headers=agent_headers(mac_one),
+    )
+
+    assert plan.json() == {"destinations": [], "senders": []}
+
+
+async def test_a_silent_mac_is_listed_as_offline(client, make_node):
+    mac_one = await make_node("mac-studio-1")
+    silent_mac = await make_node("mac-studio-2", last_heartbeat_at=datetime.now(UTC) - timedelta(hours=1))
+    await client.put(backup_copy_url(silent_mac), json={"username": "studio"}, headers=agent_headers(silent_mac))
+
+    plan = await client.get(backup_copy_url(mac_one), headers=agent_headers(mac_one))
+
+    assert plan.json()["destinations"][0]["is_online"] is False
+
+
+async def test_leaving_out_the_key_keeps_it(client, make_node, database_session):
+    mac_one = await make_node("mac-studio-1")
+    copying_key = make_ed25519_public_key()
+    await client.put(backup_copy_url(mac_one), json={"username": "panda", "public_key": copying_key},
+                     headers=agent_headers(mac_one))
+
+    # setup-mac.sh node run again on Mac #1 sends only the user.
+    await client.put(backup_copy_url(mac_one), json={"username": "panda"}, headers=agent_headers(mac_one))
+
+    await database_session.refresh(mac_one)
+    assert mac_one.backup_copy_public_key == copying_key
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"username": "panda; rm -rf /"},
+        {"username": ""},
+        {"username": "panda", "public_key": "ssh-rsa AAAAB3NzaC1yc2E= someone"},
+        {"username": "panda", "public_key": 'ssh-ed25519 AAAA\ncommand="sh" ssh-ed25519 AAAA'},
+    ],
+)
+async def test_odd_settings_are_refused(client, make_node, settings):
+    mac_one = await make_node("mac-studio-1")
+
+    response = await client.put(backup_copy_url(mac_one), json=settings, headers=agent_headers(mac_one))
+
+    assert response.status_code == 422
+
+
+async def test_backup_copies_need_the_macs_own_agent_token(client, make_node):
+    mac_one = await make_node("mac-studio-1")
+    mac_two = await make_node("mac-studio-2")
+
+    with_other_token = await client.get(backup_copy_url(mac_one), headers=agent_headers(mac_two))
+    without_token = await client.put(backup_copy_url(mac_one), json={"username": "panda"})
+
+    assert with_other_token.status_code == 401
+    assert without_token.status_code == 401
+
+
+async def test_setting_up_backup_copies_is_in_the_audit_log(client, admin, make_node):
+    mac_one = await make_node("mac-studio-1")
+    await client.put(backup_copy_url(mac_one), json={"username": "panda", "public_key": make_ed25519_public_key()},
+                     headers=agent_headers(mac_one))
+
+    entries = await client.get("/api/audit-logs", headers=authorization_headers(admin))
+
+    entry = next(entry for entry in entries.json()["entries"] if entry["action"] == "node.backup_copy_set")
+    assert entry["target_name"] == "mac-studio-1"
+    assert entry["details"]["backup_copy_username"] == {"from": None, "to": "panda"}
