@@ -576,7 +576,7 @@ EOF
 
     say "Starting the node-agent, and again at every login"
     install_launch_agent "com.trinity.node-agent" "$node_agent_folder" "$log_folder/node-agent.log" restart \
-        "$node_agent_folder/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "$node_agent_port"
+        "$node_agent_folder/.venv/bin/uvicorn" app.main:app --host 0.0.0.0 --port "$node_agent_port" --no-access-log
 
     if wait_until "Waiting for the node-agent to answer" 60 curl --fail --silent --output /dev/null \
             --header "Authorization: Bearer $agent_token" "http://localhost:$node_agent_port/status"; then

@@ -1,15 +1,15 @@
 """This Mac's capacity, and the heartbeat that tells the backend the Mac is alive."""
 
 import asyncio
-import logging
 
 import httpx
 
 from app.core.configuration import AGENT_VERSION
+from app.core.logging import get_logger
 from app.modules.node_status.repository import BYTES_PER_GIGABYTE, NodeStatusRepository
 from app.modules.node_status.schemas import NodeStatusResponse
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 
 class NodeStatusService:
@@ -34,10 +34,10 @@ class NodeStatusService:
             try:
                 await self.node_status_repository.send_heartbeat(self.get_status().model_dump())
                 if was_failing:
-                    logger.info("heartbeat: reaching the backend again")
+                    logger.info("heartbeat.backend_reachable_again")
                 was_failing = False
             except httpx.HTTPError as error:
                 if not was_failing:
-                    logger.warning("heartbeat: cannot reach the backend: %s", error)
+                    logger.warning("heartbeat.backend_unreachable", error=str(error))
                 was_failing = True
             await asyncio.sleep(self.heartbeat_interval_in_seconds)

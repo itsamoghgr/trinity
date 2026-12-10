@@ -7,7 +7,6 @@ in a name or key can be interpreted as a command.
 
 import asyncio
 import json
-import logging
 import re
 import subprocess
 from collections.abc import Callable
@@ -15,8 +14,9 @@ from pathlib import Path
 
 from app.core.configuration import Settings
 from app.core.errors import TartCommandError
+from app.core.logging import get_logger
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 MEGABYTES_PER_GIGABYTE = 1024
 # Downloading a base image the first time can take a long while.
@@ -54,7 +54,7 @@ class VirtualMachineRepository:
         Tart's output is read while it runs, and every percentage in it is passed to report_download_percent.
         """
         command = [self.tart_command, "clone", image, name]
-        logger.info("running: %s", " ".join(command[:3]))
+        logger.info("tart.running", command=" ".join(command[:3]))
         process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.DEVNULL,
@@ -164,7 +164,7 @@ class VirtualMachineRepository:
         timeout_in_seconds: int = COMMAND_TIMEOUT_IN_SECONDS,
     ) -> str:
         command = [self.tart_command, *arguments]
-        logger.info("running: %s", " ".join(command[:3]))
+        logger.info("tart.running", command=" ".join(command[:3]))
         process = await asyncio.create_subprocess_exec(
             *command,
             stdin=asyncio.subprocess.PIPE if input_text is not None else asyncio.subprocess.DEVNULL,

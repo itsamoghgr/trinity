@@ -5,9 +5,9 @@ the background; the backend keeps asking get() until the VM is running or failed
 """
 
 import asyncio
-import logging
 
 from app.core.errors import ConflictError, NotFoundError, TartCommandError
+from app.core.logging import get_logger
 from app.modules.virtual_machines.repository import VirtualMachineRepository
 from app.modules.virtual_machines.schemas import (
     CreationStep,
@@ -18,7 +18,7 @@ from app.modules.virtual_machines.schemas import (
     VirtualMachineState,
 )
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 WAIT_FOR_IP_ADDRESS_IN_SECONDS = 300
 # Right after boot the guest agent inside the VM may not be ready yet, so the setup is retried.
@@ -193,8 +193,9 @@ class VirtualMachineService:
         def move_to(step: CreationStep, download_percent: int | None = None) -> None:
             self.creation_progress[name] = (step, download_percent)
 
+        log = logger.bind(virtual_machine=name)
         try:
-            logger.info("%s: downloading or copying image %s", name, specification.image)
+            log.info("virtual_machine.getting_image", image=specification.image)
             move_to(CreationStep.GETTING_IMAGE)
             await self.virtual_machine_repository.clone(
                 specification.image,
@@ -205,7 +206,7 @@ class VirtualMachineService:
                 name, specification.cpu_cores, specification.memory_in_gigabytes, specification.disk_in_gigabytes
             )
 
-            logger.info("%s: starting", name)
+            log.info("virtual_machine.starting")
             move_to(CreationStep.STARTING)
             self.virtual_machine_repository.start_in_background(name)
             move_to(CreationStep.WAITING_FOR_NETWORK)
@@ -216,12 +217,12 @@ class VirtualMachineService:
                     + self.virtual_machine_repository.read_log_tail(name)
                 )
 
-            logger.info("%s: running at %s, adding SSH keys", name, ip_address)
+            log.info("virtual_machine.adding_ssh_keys", ip_address=ip_address)
             move_to(CreationStep.ADDING_SSH_KEYS)
             await self._set_up_inside(name, specification)
-            logger.info("%s: ready", name)
+            log.info("virtual_machine.ready")
         except Exception as error:
-            logger.exception("%s: creating failed", name)
+            log.exception("virtual_machine.create_failed")
             self.failure_messages[name] = str(error)
         finally:
             self.names_being_created.discard(name)

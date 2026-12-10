@@ -1,6 +1,7 @@
 """Celery application: the entry point for background jobs, as app/main.py is for HTTP requests.
 
 Each job only builds the service it needs and calls one of its methods; the logic stays in the module.
+Every job's log lines carry its job_id, its job_name and the request_id of the request that queued it.
 Run with: celery --app app.worker:celery_app worker
 """
 
@@ -8,11 +9,15 @@ import asyncio
 import uuid
 from collections.abc import Awaitable, Callable
 
-from celery import Celery
+from typing import Any
+
+from celery import Celery, Task
+from celery.signals import before_task_publish, setup_logging, task_postrun, task_prerun
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.configuration import get_settings
 from app.core.database import background_session_factory
+from app.core.logging import bind_log_context, clear_log_context, configure_logging, get_request_id
 from app.modules.audit_logs.dependencies import get_audit_log_repository, get_audit_log_service
 from app.modules.auth.dependencies import get_auth_repository, get_auth_service
 from app.modules.instances.dependencies import get_instance_repository, get_instance_service
@@ -34,6 +39,8 @@ from app.modules.users.dependencies import get_user_repository, get_user_service
 settings = get_settings()
 
 SECONDS_BETWEEN_SCHEDULED_CHECKS = 60.0
+# The message header that carries the request id from the backend to the worker.
+REQUEST_ID_JOB_HEADER = "trinity_request_id"
 
 celery_app = Celery("trinity", broker=settings.redis_url, backend=settings.redis_url)
 celery_app.conf.update(
@@ -46,6 +53,34 @@ celery_app.conf.update(
         "scheduled-checks-every-minute": {"task": SCHEDULED_CHECKS_JOB, "schedule": SECONDS_BETWEEN_SCHEDULED_CHECKS},
     },
 )
+
+
+@setup_logging.connect
+def use_trinity_logging(**_: Any) -> None:
+    """The worker and celery-beat log like the backend, instead of Celery's own format."""
+    configure_logging()
+
+
+@before_task_publish.connect
+def send_request_id_with_job(headers: dict[str, Any], **_: Any) -> None:
+    """Runs in the backend, when a request queues a job."""
+    request_id = get_request_id()
+    if request_id:
+        headers[REQUEST_ID_JOB_HEADER] = request_id
+
+
+@task_prerun.connect
+def start_job_log_context(task_id: str, task: Task, **_: Any) -> None:
+    clear_log_context()
+    bind_log_context(job_id=task_id, job_name=task.name)
+    request_id = task.request.get(REQUEST_ID_JOB_HEADER)
+    if request_id:
+        bind_log_context(request_id=request_id)
+
+
+@task_postrun.connect
+def end_job_log_context(**_: Any) -> None:
+    clear_log_context()
 
 
 def build_instance_service(database_session: AsyncSession) -> InstanceService:

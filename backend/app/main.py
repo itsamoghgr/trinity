@@ -1,16 +1,20 @@
-"""FastAPI application: registers every module's router and the error handlers."""
+"""FastAPI application: sets up logging, registers every module's router and the error handlers."""
 
 from fastapi import FastAPI
 
 from app.core.errors import register_error_handlers
+from app.core.logging import RequestLoggingMiddleware, configure_logging
 from app.modules.access_requests.router import router as access_requests_router
 from app.modules.audit_logs.router import router as audit_logs_router
 from app.modules.auth.router import router as auth_router
+from app.modules.client_logs.router import router as client_logs_router
 from app.modules.instances.router import router as instances_router
 from app.modules.nodes.router import router as nodes_router
 from app.modules.roles.router import router as roles_router
 from app.modules.ssh_keys.router import router as ssh_keys_router
 from app.modules.users.router import router as users_router
+
+configure_logging()
 
 app = FastAPI(
     title="Trinity",
@@ -19,6 +23,7 @@ app = FastAPI(
 )
 
 register_error_handlers(app)
+app.add_middleware(RequestLoggingMiddleware)
 
 app.include_router(auth_router)
 app.include_router(users_router)
@@ -28,6 +33,7 @@ app.include_router(instances_router)
 app.include_router(nodes_router)
 app.include_router(access_requests_router)
 app.include_router(audit_logs_router)
+app.include_router(client_logs_router)
 
 
 @app.get("/api/health", tags=["health"])

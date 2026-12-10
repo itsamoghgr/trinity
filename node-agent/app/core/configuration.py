@@ -8,6 +8,7 @@
 import tomllib
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -43,6 +44,10 @@ class Settings(BaseSettings):
     virtual_machine_log_folder: Path = Path.home() / ".trinity" / "logs"
     # The disk whose size is reported to the backend: the one holding Tart's VMs.
     tart_storage_folder: Path = Path.home() / ".tart"
+    # json: one JSON object per line, as the backend writes. console: readable coloured lines, for development.
+    log_format: Literal["json", "console"] = "json"
+    # The least important lines written: DEBUG, INFO, WARNING or ERROR.
+    log_level: str = "INFO"
 
 
 @lru_cache

@@ -4,6 +4,7 @@
 # Usage, from the deploy/ folder:
 #   docker compose -f docker-compose.yml -f docker-compose.development.yml up -d postgres redis supabase-auth backend celery-worker celery-beat
 # and set SITE_URL=http://localhost:3000 in deploy/.env so invite links open the development portal.
+# For readable coloured log lines instead of JSON, set LOG_FORMAT=console in deploy/.env.
 
 services:
   # Lets the backend tests (backend/tests) reach their own trinity_test database from this Mac.

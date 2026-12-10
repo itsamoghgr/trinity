@@ -1,13 +1,18 @@
 import { getSupabaseClient } from "@/lib/supabase-client"
 
+const REQUEST_ID_HEADER = "X-Request-ID"
+
 /** An error answer from the backend, with a message that can be shown to the person. */
 export class ApiError extends Error {
   readonly status: number
+  /** The backend's id for this request (X-Request-ID): the same id is on its log lines. */
+  readonly requestId: string | null
 
-  constructor(message: string, status: number) {
+  constructor(message: string, status: number, requestId: string | null = null) {
     super(message)
     this.name = "ApiError"
     this.status = status
+    this.requestId = requestId
   }
 }
 
@@ -51,7 +56,13 @@ export async function callBackend<ResponseBody>(
   }
   const responseBody: unknown = await response.json().catch(() => null)
   if (!response.ok) {
-    throw new ApiError(readErrorMessage(responseBody, response.status), response.status)
+    const requestId = response.headers.get(REQUEST_ID_HEADER)
+    let message = readErrorMessage(responseBody, response.status)
+    // A server fault: the reference lets an admin find exactly this request in the backend's logs.
+    if (response.status >= 500 && requestId) {
+      message = `${message} (reference: ${requestId})`
+    }
+    throw new ApiError(message, response.status, requestId)
   }
   return responseBody as ResponseBody
 }

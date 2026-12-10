@@ -13,6 +13,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ExternalServiceError
+from app.core.logging import REQUEST_ID_HEADER, get_request_id
 from app.modules.nodes.models import Node, NodeJoinCode
 
 AGENT_REQUEST_TIMEOUT_IN_SECONDS = 30
@@ -104,13 +105,16 @@ class NodeRepository:
         json: dict[str, Any] | None = None,
         missing_is_fine: bool = False,
     ) -> dict[str, Any]:
+        headers = {"Authorization": f"Bearer {node.agent_token}"}
+        # So the node-agent's log lines for this call carry the same request id as the backend's.
+        request_id = get_request_id()
+        if request_id:
+            headers[REQUEST_ID_HEADER] = request_id
         try:
             async with httpx.AsyncClient(
                 base_url=node.agent_url, timeout=AGENT_REQUEST_TIMEOUT_IN_SECONDS
             ) as client:
-                response = await client.request(
-                    method, path, json=json, headers={"Authorization": f"Bearer {node.agent_token}"}
-                )
+                response = await client.request(method, path, json=json, headers=headers)
         except httpx.HTTPError as error:
             raise ExternalServiceError(f"Could not reach the node-agent on {node.name}: {error}") from error
 

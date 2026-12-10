@@ -42,6 +42,12 @@ class ConflictError(TrinityError):
     status_code = status.HTTP_409_CONFLICT
 
 
+class TooManyRequestsError(TrinityError):
+    """The same person asked too often in a short time."""
+
+    status_code = status.HTTP_429_TOO_MANY_REQUESTS
+
+
 class ExternalServiceError(TrinityError):
     """A service we depend on (Supabase Auth, a node-agent) failed."""
 

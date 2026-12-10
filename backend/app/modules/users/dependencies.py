@@ -16,6 +16,7 @@ from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from app.core.database import DatabaseSession
 from app.core.errors import AuthenticationError, PermissionDeniedError
+from app.core.logging import bind_log_context
 from app.modules.audit_logs.dependencies import get_audit_log_service
 from app.modules.audit_logs.service import AuditLogService
 from app.modules.auth.dependencies import get_auth_service
@@ -53,7 +54,10 @@ async def get_current_user(
     token_claims = auth_service.verify_access_token(credentials.credentials)
     if await auth_service.is_missing_second_factor(token_claims):
         raise AuthenticationError("Enter your two-factor code to continue.")
-    return await user_service.get_authenticated_user(token_claims)
+    current_user = await user_service.get_authenticated_user(token_claims)
+    # Every line logged for the rest of this request says who asked.
+    bind_log_context(user_id=str(current_user.id))
+    return current_user
 
 
 CurrentUser = Annotated[AuthenticatedUser, Depends(get_current_user)]

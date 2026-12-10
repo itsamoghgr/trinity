@@ -1,6 +1,7 @@
 """Settings read from environment variables (see deploy/docker-compose.yml and deploy/.env.example)."""
 
 from functools import lru_cache
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -27,6 +28,11 @@ class Settings(BaseSettings):
     # The restricted account on each Mac that ssh could pass through to reach a private VM (ssh -J).
     # Kept for now, but the portal no longer offers it: private instances are reached from their own Mac.
     ssh_jump_username: str = "trinity-jump"
+
+    # json: one JSON object per line, for the servers. console: readable coloured lines, for development.
+    log_format: Literal["json", "console"] = "json"
+    # The least important lines written: DEBUG, INFO, WARNING or ERROR.
+    log_level: str = "INFO"
 
     @property
     def async_database_url(self) -> str:

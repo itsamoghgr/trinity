@@ -4,11 +4,23 @@ name: trinity
 # Usage, from the deploy/ folder:
 #   cp .env.example .env    (then fill in the values)
 #   docker compose up -d
+#
+# Logs: `docker compose logs -f backend celery-worker`. The backend, worker and celery-beat write one JSON
+# object per line, with request_id, user_id and job_id, so `| grep <request id>` finds one request's whole story.
+
+# Docker keeps every container's log on disk; without a limit it would grow until trinity-core's disk is full.
+# Each container keeps at most 3 files of 10 MB.
+x-logging: &logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
 
 services:
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
+    logging: *logging
     environment:
       POSTGRES_USER: postgres
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -29,6 +41,7 @@ services:
   redis:
     image: redis:7.4-alpine
     restart: unless-stopped
+    logging: *logging
     command: ["redis-server", "--appendonly", "yes"]
     volumes:
       - redis_data:/data
@@ -42,6 +55,7 @@ services:
     # Pinned exactly: upgrading Supabase Auth changes its tables, so we upgrade on purpose.
     image: supabase/gotrue:v2.199.0
     restart: unless-stopped
+    logging: *logging
     depends_on:
       postgres:
         condition: service_healthy
@@ -85,7 +99,10 @@ services:
     build:
       context: ../backend
     restart: unless-stopped
-    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    logging: *logging
+    # --no-access-log: the backend writes its own line for every request, with more in it.
+    # --forwarded-allow-ips: only Caddy reaches the backend, so the client address Caddy passes on is trusted.
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--no-access-log", "--forwarded-allow-ips", "*"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -104,12 +121,16 @@ services:
       FIRST_ADMIN_SETUP_CODE: ${FIRST_ADMIN_SETUP_CODE:-}
       # The first join code for Macs (setup-mac.sh node). Admins can replace it in the portal.
       NODE_JOIN_CODE: ${NODE_JOIN_CODE:-}
+      # json for the servers; console gives readable coloured lines (docker-compose.development.yml).
+      LOG_FORMAT: ${LOG_FORMAT:-json}
+      LOG_LEVEL: ${LOG_LEVEL:-INFO}
 
   celery-worker:
     build:
       context: ../backend
     restart: unless-stopped
-    command: ["celery", "--app", "app.worker:celery_app","worker", "--loglevel", "info"]
+    logging: *logging
+    command: ["celery", "--app", "app.worker:celery_app", "worker"]
     depends_on:
       postgres:
         condition: service_healthy
@@ -123,7 +144,8 @@ services:
     build:
       context: ../backend
     restart: unless-stopped
-    command: ["celery", "--app", "app.worker:celery_app", "beat", "--loglevel", "info", "--schedule", "/tmp/celerybeat-schedule"]
+    logging: *logging
+    command: ["celery", "--app", "app.worker:celery_app", "beat", "--schedule", "/tmp/celerybeat-schedule"]
     depends_on:
       redis:
         condition: service_healthy
@@ -137,12 +159,14 @@ services:
         # The portal finds Supabase Auth at its own address (/auth/v1), so only the anon key is needed.
         NEXT_PUBLIC_SUPABASE_ANON_KEY: ${SUPABASE_ANON_KEY}
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - backend
 
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped
+    logging: *logging
     depends_on:
       - frontend
       - backend

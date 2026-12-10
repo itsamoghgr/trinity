@@ -6,12 +6,12 @@ Uses UserService, RoleService, SshKeyService, NodeService and AuditLogService; n
 """
 
 import asyncio
-import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 from app.core.errors import ConflictError, InvalidRequestError, NotFoundError, PermissionDeniedError
+from app.core.logging import get_logger
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
 from app.modules.instances.models import Instance, InstanceImage, InstanceOpenPort, InstanceShare
@@ -57,7 +57,7 @@ UPDATE_OPEN_PORTS_JOB = "instances.update_open_ports"
 MAXIMUM_OPEN_PORTS = 20
 SSH_PORT = 22
 
-logger = logging.getLogger(__name__)
+logger = get_logger(__name__)
 
 # An expired instance in one of these is deleted once its grace period is over.
 # Instances that are busy (creating, starting, stopping) are left alone and checked again next minute.
@@ -417,7 +417,9 @@ class InstanceService:
                 return
             await self.node_service.replace_virtual_machine_open_ports(instance.node_id, instance.tart_vm_name, ports)
         except Exception:
-            logger.exception("Could not update the open ports of %s", instance.tart_vm_name)
+            logger.exception(
+                "instance.open_ports_update_failed", instance_id=str(instance.id), virtual_machine=instance.tart_vm_name
+            )
 
     # ── A Mac that is gone for good ──────────────────────────────────────────
 
@@ -539,7 +541,9 @@ class InstanceService:
         try:
             await self._send_ssh_keys(instance, await self.instance_repository.get_image_by_id(instance.image_id))
         except Exception:
-            logger.exception("Could not update the SSH keys inside %s", instance.tart_vm_name)
+            logger.exception(
+                "instance.ssh_keys_update_failed", instance_id=str(instance.id), virtual_machine=instance.tart_vm_name
+            )
 
     # ── Background jobs (called from app/worker.py) ──────────────────────────
 
@@ -734,14 +738,21 @@ class InstanceService:
         if instance is None or instance.status != expected_status:
             return  # already handled, or changed by someone else in the meantime
 
+        log = logger.bind(
+            instance_id=str(instance.id), virtual_machine=instance.tart_vm_name, node_id=str(instance.node_id)
+        )
+        log.info("instance.job_started", status=working_status.value)
         instance.status = working_status.value
         instance.failure_message = None
         await self.instance_repository.save_progress()
         try:
             await work(instance)
         except Exception as error:
+            log.exception("instance.job_failed", status=working_status.value)
             instance.status = InstanceStatus.FAILED.value
             instance.failure_message = str(error)[:MAXIMUM_FAILURE_MESSAGE_LENGTH]
+        else:
+            log.info("instance.job_finished", status=instance.status)
         await self.instance_repository.save_progress()
 
     async def _wait_for_state(
