@@ -16,6 +16,7 @@ import app.modules.instances.models  # noqa: F401
 import app.modules.nodes.models  # noqa: F401
 import app.modules.roles.models  # noqa: F401
 import app.modules.ssh_keys.models  # noqa: F401
+import app.modules.system_settings.models  # noqa: F401
 import app.modules.users.models  # noqa: F401
 from app.core.configuration import get_settings
 from app.core.database import Base

@@ -14,6 +14,7 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   node: "Macs",
   access_request: "Access requests",
   instance: "Instances",
+  system_settings: "System settings",
 }
 
 type AuditLogFiltersProps = {

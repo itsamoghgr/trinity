@@ -2,27 +2,43 @@
 
 import Link from "next/link"
 import { usePathname } from "next/navigation"
-import { InfoIcon, KeyRoundIcon, PaletteIcon, ShieldIcon, UserIcon, type LucideIcon } from "lucide-react"
+import {
+  InfoIcon,
+  KeyRoundIcon,
+  PaletteIcon,
+  ShieldIcon,
+  SlidersHorizontalIcon,
+  UserIcon,
+  type LucideIcon,
+} from "lucide-react"
 
+import { useMyProfile } from "@/features/profile/profile-hooks"
+import type { PermissionKey } from "@/features/profile/profile-types"
 import { cn } from "@/lib/utils"
 
-type SettingsTab = { title: string; href: string; icon: LucideIcon }
+/** A tab with a permissionKey is shown only to people who have that permission. */
+type SettingsTab = { title: string; href: string; icon: LucideIcon; permissionKey?: PermissionKey }
 
 const SETTINGS_TABS: SettingsTab[] = [
   { title: "Profile", href: "/settings/profile", icon: UserIcon },
   { title: "SSH keys", href: "/settings/ssh-keys", icon: KeyRoundIcon },
   { title: "Security", href: "/settings/security", icon: ShieldIcon },
   { title: "Appearance", href: "/settings/appearance", icon: PaletteIcon },
+  { title: "System", href: "/settings/system", icon: SlidersHorizontalIcon, permissionKey: "language_models.manage" },
   { title: "About", href: "/settings/about", icon: InfoIcon },
 ]
 
 /** The settings tabs: a column on wide screens, a scrollable row on small ones. */
 export function SettingsNavigation() {
   const pathname = usePathname()
+  const { data: myProfile } = useMyProfile()
+  const visibleTabs = SETTINGS_TABS.filter(
+    (tab) => tab.permissionKey === undefined || (myProfile?.permission_keys.includes(tab.permissionKey) ?? false)
+  )
 
   return (
     <nav aria-label="Settings" className="flex gap-1 overflow-x-auto lg:w-48 lg:shrink-0 lg:flex-col">
-      {SETTINGS_TABS.map((tab) => {
+      {visibleTabs.map((tab) => {
         const isCurrent = pathname === tab.href
         return (
           <Link

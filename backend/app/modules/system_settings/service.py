@@ -1,0 +1,77 @@
+"""Business rules for the settings admins change for all of Trinity.
+
+Each setting has the permission needed to change it: the idle-unload time of language models needs
+language_models.manage. Every logged-in person may read the settings.
+
+Other modules call this service. They never use this module's repository or models directly.
+This module depends on the audit logs service.
+"""
+
+from app.core.errors import NotFoundError, PermissionDeniedError
+from app.modules.audit_logs.schemas import AuditAction
+from app.modules.audit_logs.service import AuditLogService
+from app.modules.roles.schemas import PermissionKey
+from app.modules.system_settings.models import SystemSettings
+from app.modules.system_settings.repository import SystemSettingsRepository
+from app.modules.system_settings.schemas import SystemSettingsResponse, SystemSettingsUpdateRequest
+from app.modules.users.schemas import AuthenticatedUser
+
+# The permission needed to change each setting.
+PERMISSION_TO_CHANGE_SETTING = {
+    "language_model_idle_unload_minutes": PermissionKey.LANGUAGE_MODELS_MANAGE,
+}
+
+
+class SystemSettingsService:
+    def __init__(
+        self, system_settings_repository: SystemSettingsRepository, audit_log_service: AuditLogService
+    ) -> None:
+        self.system_settings_repository = system_settings_repository
+        self.audit_log_service = audit_log_service
+
+    async def get_settings(self) -> SystemSettingsResponse:
+        return SystemSettingsResponse.model_validate(await self._get_settings_row())
+
+    async def get_language_model_idle_unload_minutes(self) -> int | None:
+        """How long a model may go without requests before it is unloaded; None: never."""
+        return (await self._get_settings_row()).language_model_idle_unload_minutes
+
+    async def update_settings(
+        self, actor: AuthenticatedUser, request: SystemSettingsUpdateRequest
+    ) -> SystemSettingsResponse:
+        sent_setting_names = request.model_fields_set
+        missing_permission_keys = {
+            PERMISSION_TO_CHANGE_SETTING[setting_name]
+            for setting_name in sent_setting_names
+            if not actor.has_permission(PERMISSION_TO_CHANGE_SETTING[setting_name])
+        }
+        if missing_permission_keys:
+            raise PermissionDeniedError(
+                "You do not have permission to do this. Missing: " + ", ".join(sorted(missing_permission_keys))
+            )
+
+        system_settings = await self.system_settings_repository.get_settings_for_update()
+        if system_settings is None:
+            raise NotFoundError("The system settings are missing. Run the database migrations again.")
+
+        changes: dict[str, dict[str, int | None]] = {}
+        for setting_name in sorted(sent_setting_names):
+            old_value = getattr(system_settings, setting_name)
+            new_value = getattr(request, setting_name)
+            if old_value != new_value:
+                changes[setting_name] = {"old": old_value, "new": new_value}
+                setattr(system_settings, setting_name, new_value)
+
+        if changes:
+            system_settings.updated_by_user_id = actor.id
+            system_settings = await self.system_settings_repository.save_settings(system_settings)
+            await self.audit_log_service.record(
+                actor, AuditAction.SYSTEM_SETTINGS_CHANGED, None, "system settings", changes
+            )
+        return SystemSettingsResponse.model_validate(system_settings)
+
+    async def _get_settings_row(self) -> SystemSettings:
+        system_settings = await self.system_settings_repository.get_settings()
+        if system_settings is None:
+            raise NotFoundError("The system settings are missing. Run the database migrations again.")
+        return system_settings

@@ -16,6 +16,9 @@ export type PermissionKey =
   | "nodes.view"
   | "nodes.manage"
   | "audit_logs.view"
+  | "language_models.use"
+  | "language_models.add"
+  | "language_models.manage"
 
 export type MyProfile = {
   id: string

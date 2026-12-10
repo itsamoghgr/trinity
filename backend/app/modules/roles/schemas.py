@@ -32,6 +32,9 @@ class PermissionKey(StrEnum):
     NODES_VIEW = "nodes.view"
     NODES_MANAGE = "nodes.manage"
     AUDIT_LOGS_VIEW = "audit_logs.view"
+    LANGUAGE_MODELS_USE = "language_models.use"
+    LANGUAGE_MODELS_ADD = "language_models.add"
+    LANGUAGE_MODELS_MANAGE = "language_models.manage"
 
 
 RoleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]

@@ -27,6 +27,7 @@ class AuditTargetType(StrEnum):
     NODE = "node"
     ACCESS_REQUEST = "access_request"
     INSTANCE = "instance"
+    SYSTEM_SETTINGS = "system_settings"
 
 
 class AuditAction(StrEnum):
@@ -79,6 +80,9 @@ class AuditAction(StrEnum):
     INSTANCE_AUTOMATICALLY_FAILED = "instance.automatically_failed"
     # An admin removed a Mac that stopped reporting for good; its instances went with it.
     INSTANCE_REMOVED_WITH_MAC = "instance.removed_with_mac"
+
+    # Details hold each changed setting's old and new value; target_id is empty.
+    SYSTEM_SETTINGS_CHANGED = "system_settings.changed"
 
 
 class AuditLogEntryResponse(BaseModel):
