@@ -425,11 +425,11 @@ print_core_summary() {
     summary_start "Trinity is running"
     summary_row "Portal" "$portal_address"
     if [ -n "$setup_link" ]; then
-        summary_row "First admin (works once)" "$setup_link"
+        summary_row_private "First admin (works once)" "$setup_link"
     else
         summary_row "First admin" "already set up: log in at the portal"
     fi
-    summary_row "Join code for other Macs" "$join_code"
+    summary_row_private "Join code for other Macs" "$join_code"
     summary_row "Mac #1" "joined, runs instances too"
     summary_row "Database backups" "every night at 03:00 in $(short_path "$trinity_home/backups")"
     summary_end
@@ -728,8 +728,8 @@ create_jump_account() {
     sudo dscl . -create "/Users/$jump_username" IsHidden 1
 }
 
+# Uses backend_url, node_id and agent_token of set_up_jump_account (not arguments: run logs its arguments).
 write_jump_files() {
-    local backend_url="$1" node_id="$2" agent_token="$3"
     # When Remote Login is limited to some users, this group lists them.
     if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
         sudo dseditgroup -o edit -a "$jump_username" -t user com.apple.access_ssh
@@ -805,7 +805,7 @@ set_up_jump_account() {
     fi
     grep -q "^Include /etc/ssh/sshd_config.d/\*" /etc/ssh/sshd_config \
         || warn "/etc/ssh/sshd_config does not include sshd_config.d; add: Include /etc/ssh/sshd_config.d/*"
-    run "Writing its ssh rules and keys command" write_jump_files "$backend_url" "$node_id" "$agent_token"
+    run "Writing its ssh rules and keys command" write_jump_files
     on_failure=remove_jump_sshd_settings \
         failure_message="The $jump_username ssh rules did not check out, so they were removed again." \
         run "Checking the ssh rules apply to $jump_username only" jump_rules_apply_only_to_jump_account

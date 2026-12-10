@@ -194,6 +194,11 @@ summary_row() {
     printf '  %s%s%s %-26s %s\n' "$style_dim" "$line_side" "$style_reset" "$1" "$2"
     log_line "   $1: $2"
 }
+# Like summary_row, for a value people need to see but the log must not keep (a join code, a setup link).
+summary_row_private() {
+    printf '  %s%s%s %-26s %s\n' "$style_dim" "$line_side" "$style_reset" "$1" "$2"
+    log_line "   $1: (shown on screen, not logged)"
+}
 summary_text() {
     printf '  %s%s%s %s\n' "$style_dim" "$line_side" "$style_reset" "$*"
     log_line "   $*"

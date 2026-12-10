@@ -1,0 +1,106 @@
+# Setting up Trinity
+
+These scripts install Trinity on the office Mac Studios, keep it up to date, and back up its database.
+Run them from the Trinity folder (a git clone of `github.com/itsamoghgr/trinity`), as the user who stays
+logged in on that Mac. Not with `sudo`: each script asks for your password itself, once, when it needs
+admin rights.
+
+| Script | Where | What it does |
+| --- | --- | --- |
+| `setup-mac-server.sh` | every Mac, first | Turns the Mac into an always-on server: name, no sleep, start after a power failure, automatic login, Remote Login, no automatic macOS updates. Ends with what IT needs to know. |
+| `setup-mac.sh core` | Mac #1 | Creates the `trinity-core` VM with the portal, backend and database, then makes Mac #1 a node too. Ends with the portal address, the first-admin link and the join code. |
+| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances. |
+| `update.sh` | every Mac, Mac #1 first | Updates to a newer version (or back to an older one). On Mac #1 it backs up the database first. |
+| `database-backup.sh` | Mac #1 | `backup`, `list`, `restore FILE`, `schedule` (nightly at 03:00; `core` sets this up). |
+| `release.sh` | the developer's computer | Makes a new version from `main` and puts it on GitHub, for `update.sh`. |
+
+`setup-core-services.sh` runs inside `trinity-core`; `setup-mac.sh core` starts it, so it is never run by hand.
+
+## Installing, in order
+
+1. On every Mac: `setup/setup-mac-server.sh`. Give IT the summary at the end (Ethernet hardware
+   address, the ports, and a reserved address for `trinity-core` on Mac #1).
+2. On Mac #1: `setup/setup-mac.sh core`. The first time takes 20 minutes or more (it downloads Ubuntu and
+   builds the portal). Open the first-admin link it prints and create your account.
+3. On each other Mac: `setup/setup-mac.sh node`. It asks for the portal address and the join code, both
+   shown at the end of step 2 and in the portal under **Admin › Macs › Add Mac**.
+
+Every script is safe to run again: what is already done is checked and skipped, and a Mac that already
+joined keeps its place.
+
+## Updating
+
+On the developer's computer: `setup/release.sh` (asks patch, minor or major). Then on Mac #1 first, the
+other Macs after:
+
+```
+setup/update.sh              # the newest version
+setup/update.sh --list       # the versions there are, and the one installed here
+setup/update.sh v0.1.0       # that version; also the way back
+setup/update.sh --dry-run    # what it would do, changing nothing
+```
+
+The portal is down for a few minutes during an update on Mac #1. Running instances keep running.
+
+## Options every script knows
+
+| Option | Meaning |
+| --- | --- |
+| `-h`, `--help` | What the script does, its commands and options. |
+| `-y`, `--yes` | Answer every question with its default, or with the environment variable named in `--help`. A question without a default then stops the script with what to set. |
+| `--dry-run` | Say what would happen and change nothing. In `setup-mac-server.sh`, `update.sh`, `database-backup.sh` and `release.sh`; not in `setup-mac.sh`, whose steps depend on each other. |
+
+Answers can be given ahead, for example on a Mac without anyone typing:
+
+```
+TRINITY_PORTAL_ADDRESS=http://192.168.1.50 TRINITY_JOIN_CODE=… TRINITY_INSTANCE_NETWORK=en0 \
+    setup/setup-mac.sh node --yes
+```
+
+Passwords are never taken this way: automatic login is skipped with `--yes`, and a database restore
+needs `TRINITY_CONFIRM_RESTORE=restore` on top of `--yes`.
+
+## When something goes wrong
+
+The script stops at the step that failed, shows the failing command's last lines and says what to try.
+Every run also writes a full log, which the first lines of the script's output point to:
+
+```
+~/.trinity/logs/setup/<script>-<date>-<time>.log
+```
+
+It holds each command, its whole output and every answer given (never a password, join code or token).
+The newest 20 logs of each script are kept. Send the log along when asking for help.
+
+Other logs on the Macs:
+
+| Log | What |
+| --- | --- |
+| `~/.trinity/logs/node-agent.log` | the node-agent on this Mac |
+| `~/.trinity/logs/core-vm.log` | the `trinity-core` VM on Mac #1 |
+| `~/.trinity/logs/database-backup.log` | the nightly backups on Mac #1 |
+| `/root/.trinity/logs/setup/` inside `trinity-core` | `setup-core-services.sh` (`tart exec trinity-core sudo ls /root/.trinity/logs/setup/`) |
+
+## Writing or changing a script
+
+All scripts load `lib/common.sh` and call `start_script` before printing anything. They must run with the
+bash 3.2 that comes with macOS (`release.sh` checks that every script at least parses with it). The rules
+that matter most, each learned from a bug:
+
+- **Never call `run` or `try` as a condition** (`run … || …`, `if run …`). Bash then ignores failures
+  inside the command, so a function that fails halfway reports success. Give a message or a clean-up as
+  a one-off prefix instead, and read `try_succeeded` after a `try`:
+
+  ```
+  failure_message="What to do now" run "Doing X" some_command
+  on_failure=put_things_back run "Doing X" some_function
+  failure_message="Do it by hand: …" try "Doing X" some_command
+  ```
+
+  `run` stops with a script error if it is called as a condition.
+- **Never pipe into `grep -q`.** With `pipefail`, the command before it can die of SIGPIPE after the
+  match and fail the test. Use `grep … >/dev/null`.
+- A function whose output is captured (`answer="$(ask_portal_address)"`) prints everything meant for the
+  screen to stderr; only the answer goes to stdout.
+- Never pass a password, join code or token as an argument to `run`: the command line goes to the log.
+- Changes go through `run` (or `try`), so `--dry-run` skips them. Checks that only read may run directly.

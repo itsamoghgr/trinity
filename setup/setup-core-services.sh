@@ -166,7 +166,7 @@ check_first_admin() {
         return
     fi
     summary_start "Create the first admin (the link works once)"
-    summary_text "$site_url/setup?code=$(sed -n 's/^FIRST_ADMIN_SETUP_CODE=//p' "$environment_file")"
+    summary_row_private "Setup link" "$site_url/setup?code=$(sed -n 's/^FIRST_ADMIN_SETUP_CODE=//p' "$environment_file")"
     summary_end
 }
 
