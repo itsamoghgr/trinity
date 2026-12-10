@@ -40,6 +40,9 @@ jump_username="trinity-jump"
 jump_keys_command="/usr/local/libexec/trinity-ssh-jump-keys"
 jump_keys_settings="/etc/trinity/ssh-jump-keys.env"
 jump_sshd_settings="/etc/ssh/sshd_config.d/100-trinity-jump.conf"
+# Copying database backups to the other Macs: Mac #1's key, and the program that receives them on every Mac.
+backup_copy_folder="$trinity_home/backup-copy"
+backup_receiver="$trinity_home/bin/receive-database-backup"
 
 show_usage() {
     cat <<'USAGE'
@@ -354,6 +357,23 @@ copy_trinity_into_core() {
             'mkdir -p /opt/trinity && tar --warning=no-unknown-keyword -xzf - -C /opt/trinity'
 }
 
+# Before changing a trinity-core that already holds Trinity's data, a backup of it (copied to the other Macs too).
+back_up_before_changing_core() {
+    step "Backing up the database before changing anything"
+    if [ "${TRINITY_NESTED:-0}" = "1" ]; then
+        success "update.sh made a backup just before"
+        return
+    fi
+    if ! tart exec "$core_virtual_machine_name" sudo test -f /opt/trinity/deploy/.env 2>/dev/null; then
+        success "A first install: there is no database to back up yet"
+        return
+    fi
+    failure_message="Could not back up the database, so nothing in $core_virtual_machine_name was changed.
+To see why: setup/database-backup.sh backup. Then run this again." \
+        run "Backing up the database (and copying it to the other Macs)" \
+        bash "$trinity_folder/setup/database-backup.sh" backup before-setup
+}
+
 read_core_setting() {
     tart exec "$core_virtual_machine_name" sudo sed -n "s/^$1=//p" /opt/trinity/deploy/.env
 }
@@ -386,6 +406,8 @@ See $(short_path "$log_folder/core-vm.log")."
     success "Address: $core_ip_address"
     wait_until "Checking its internet connection" 60 core_can_reach_internet || fail_without_network
     [ "$core_network" = "nat" ] || note "Ask IT to reserve $core_ip_address for trinity-core, so it never changes."
+
+    back_up_before_changing_core
 
     step "Copying Trinity into the VM"
     run "Copying Trinity to /opt/trinity in $core_virtual_machine_name" copy_trinity_into_core
@@ -438,6 +460,140 @@ print_core_summary() {
     [ -z "$setup_link" ] || note "1. Open the setup link and fill in your name, email and password: you become the admin."
     note "2. On each other Mac, in the Trinity folder: setup/setup-mac-server.sh, then setup/setup-mac.sh node"
     note "   It asks for the portal address and join code above (also in the portal: Admin › Macs › Add Mac)."
+}
+
+# ── Database backup copies between the Macs ─────────────────────────────────
+#
+# Mac #1 copies every database backup to the other Macs over ssh, with a key of its own that each other
+# Mac lets in for one thing only: dropping backup files into ~/.trinity/backups-from-<mac #1's name>.
+# The backend tells each Mac where to copy to and whose key to let in (agent token, not a login).
+
+# The program sshd runs, instead of a shell, when Mac #1 connects with its backup-copy key.
+install_backup_receiver() {
+    mkdir -p "$(dirname "$backup_receiver")"
+    cat >"$backup_receiver" <<'RECEIVER'
+#!/bin/bash
+# Run by sshd, instead of a shell, when a Mac connects with its database backup-copy key (installed by
+# setup-mac.sh, in ~/.ssh/authorized_keys with "restrict,command=…"). It only saves one backup file:
+# the sending Mac's name comes from that command, the file name from the ssh command line, the file from stdin.
+set -euo pipefail
+sender="${1:-}"
+file_name="${SSH_ORIGINAL_COMMAND:-}"
+[[ "$sender" =~ ^[a-z][a-z0-9-]{0,49}$ ]] || { echo "Refused: unknown sender." >&2; exit 2; }
+[[ "$file_name" =~ ^trinity-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{6}-[a-z0-9.-]+\.(dump|env)$ ]] \
+    || { echo "Refused: not a backup file name." >&2; exit 2; }
+folder="$HOME/.trinity/backups-from-$sender"
+mkdir -p "$folder"
+chmod 700 "$folder"
+umask 077
+cat >"$folder/$file_name.partial"
+mv "$folder/$file_name.partial" "$folder/$file_name"
+# The newest 30 backups are kept, each with its .env file.
+ls -1t "$folder"/trinity-*.dump 2>/dev/null | tail -n +31 | while read -r old_backup; do
+    rm -f "$old_backup" "${old_backup%.dump}.env"
+done
+echo "Saved $file_name"
+RECEIVER
+    chmod 700 "$backup_receiver"
+}
+
+create_backup_copy_key() {
+    mkdir -p "$backup_copy_folder"
+    chmod 700 "$backup_copy_folder"
+    ssh-keygen -q -t ed25519 -N "" -C "trinity-backup-copy-from-$(suggest_node_name)" -f "$backup_copy_folder/id_ed25519"
+}
+
+# Tells the backend the user this Mac runs as (and on Mac #1 its copying key), and saves the answer
+# (where to copy to, whose copies to let in) in the given file. Not through run: it sends the agent token.
+send_backup_copy_settings() {
+    local backend_url="$1" plan_file="$2" sends_copies="$3" request_body answer_status
+    if [ "$sends_copies" = "yes" ]; then
+        request_body="$(printf '{"username": "%s", "public_key": "%s"}' "$(id -un)" "$(cat "$backup_copy_folder/id_ed25519.pub")")"
+    else
+        request_body="$(printf '{"username": "%s"}' "$(id -un)")"
+    fi
+    answer_status="$(curl --silent --output "$plan_file" --write-out '%{http_code}' --max-time 20 --request PUT \
+        --header "Content-Type: application/json" --header "Authorization: Bearer $agent_token" \
+        --data "$request_body" "$backend_url/api/nodes/$node_id/backup-copy")" || true
+    log_line "  backup-copy settings answered ${answer_status:-nothing}"
+    [ "$answer_status" = "200" ]
+}
+
+# Rewrites this user's ~/.ssh/authorized_keys lines for backup copies (and only those) from the plan:
+# one restricted line per Mac that sends copies here.
+let_in_backup_copies() {
+    local plan_file="$1" sender_count index sender_name public_key new_lines="" kept_lines
+    local name_pattern='^[a-z][a-z0-9-]{0,49}$'
+    local key_pattern='^ssh-ed25519 [A-Za-z0-9+/]+={0,2}( [A-Za-z0-9@._-]*)?$'
+    sender_count="$(plutil -extract senders raw -o - "$plan_file")"
+    for ((index = 0; index < sender_count; index++)); do
+        sender_name="$(plutil -extract "senders.$index.name" raw -o - "$plan_file")"
+        public_key="$(plutil -extract "senders.$index.public_key" raw -o - "$plan_file")"
+        if [[ ! "$sender_name" =~ $name_pattern ]] || [[ ! "$public_key" =~ $key_pattern ]]; then
+            echo "Skipped an odd entry for $sender_name."
+            continue
+        fi
+        new_lines+="restrict,command=\"$backup_receiver $sender_name\" $public_key"$'\n'
+    done
+    mkdir -p "$HOME/.ssh"
+    chmod 700 "$HOME/.ssh"
+    touch "$HOME/.ssh/authorized_keys"
+    kept_lines="$(grep -vF "command=\"$backup_receiver " "$HOME/.ssh/authorized_keys" || true)"
+    (
+        umask 077
+        { [ -z "$kept_lines" ] || printf '%s\n' "$kept_lines"; printf '%s' "$new_lines"; } >"$HOME/.ssh/authorized_keys.trinity-new"
+    )
+    mv "$HOME/.ssh/authorized_keys.trinity-new" "$HOME/.ssh/authorized_keys"
+    chmod 600 "$HOME/.ssh/authorized_keys"
+}
+
+# The names in a list of the plan ("destinations" or "senders"), joined with commas; empty when none.
+names_in_plan() {
+    local plan_file="$1" list_name="$2" count index names=""
+    count="$(plutil -extract "$list_name" raw -o - "$plan_file" 2>/dev/null || echo 0)"
+    for ((index = 0; index < count; index++)); do
+        names="${names:+$names, }$(plutil -extract "$list_name.$index.name" raw -o - "$plan_file")"
+    done
+    printf '%s' "$names"
+}
+
+# Arguments: the portal address, and "yes" on Mac #1, which sends copies (setup-mac.sh core).
+set_up_backup_copies() {
+    local backend_url="$1" sends_copies="$2" plan_file destination_names sender_names
+    step "Copies of the database backups on the other Macs"
+    run "Installing the program that receives backup copies" install_backup_receiver
+    if [ "$sends_copies" = "yes" ]; then
+        if [ -f "$backup_copy_folder/id_ed25519" ]; then
+            success "Mac #1's backup-copy key exists"
+        else
+            run "Creating the key Mac #1 copies backups with" create_backup_copy_key
+        fi
+    fi
+    plan_file="$(mktemp "${TMPDIR:-/tmp}/trinity-backup-copy.XXXXXX")"
+    if ! send_backup_copy_settings "$backend_url" "$plan_file" "$sends_copies"; then
+        rm -f "$plan_file"
+        warn "The portal did not take the backup-copy settings, so backups are not copied to or from this Mac yet.
+Run this script again later; everything else is set up."
+        return
+    fi
+    run "Letting the Macs that send backup copies in (only to drop backup files)" let_in_backup_copies "$plan_file"
+    destination_names="$(names_in_plan "$plan_file" destinations)"
+    sender_names="$(names_in_plan "$plan_file" senders)"
+    rm -f "$plan_file"
+
+    if [ "$sends_copies" = "yes" ]; then
+        if [ -n "$destination_names" ]; then
+            success "Every backup is also copied to: $destination_names"
+        else
+            note "No other Macs yet: backups stay on this Mac. Macs that join later get copies by themselves."
+        fi
+    elif [ -n "$sender_names" ]; then
+        success "Keeps copies of the backups of $sender_names in $(short_path "$trinity_home")/backups-from-<name>"
+        sudo systemsetup -getremotelogin 2>/dev/null | grep "On" >/dev/null \
+            || warn "Remote Login is off, so the copies cannot arrive. Turn it on: setup/setup-mac-server.sh"
+    else
+        note "No Mac sends backup copies yet (setup-mac.sh core on Mac #1 sets that up)."
+    fi
 }
 
 # ── node: the node-agent and the trinity-jump account ────────────────────────
@@ -632,6 +788,8 @@ set_up_node() {
     instance_network_interface=""
     choose_instance_network
     install_node_agent "$backend_url" "$node_id" "$agent_token" "$instance_network_interface"
+    # "core" passes the portal address: this is Mac #1, which sends the copies.
+    set_up_backup_copies "$backend_url" "$([ -n "${1:-}" ] && echo yes || echo no)"
     # Bridged instances have their own address, so ssh reaches them directly, without the jump account.
     if [ -n "$instance_network_interface" ]; then
         remove_jump_account
@@ -857,8 +1015,8 @@ sudo sysadminctl -deleteUser $jump_username" \
 what_to_set_up=""
 for argument in "$@"; do
     case "$argument" in
-        core) what_to_set_up=core total_steps=14 ;;
-        node) what_to_set_up=node total_steps=7 ;;
+        core) what_to_set_up=core total_steps=16 ;;
+        node) what_to_set_up=node total_steps=8 ;;
     esac
 done
 case "$what_to_set_up" in

@@ -26,6 +26,12 @@ core_virtual_machine_name="trinity-core"
 core_deploy_folder="/opt/trinity/deploy"
 backups_to_keep=30
 schedule_label="com.trinity.database-backup"
+# Copies on the other Macs (set up by setup-mac.sh): Mac #1's copying key, and its node-agent's settings,
+# whose agent token asks the backend where the other Macs are.
+backup_copy_folder="$HOME/.trinity/backup-copy"
+backup_copy_key="$backup_copy_folder/id_ed25519"
+node_agent_settings_file="$HOME/.trinity/node-agent/.env"
+copied_to=""
 
 export PATH="/opt/homebrew/bin:$PATH"
 
@@ -145,6 +151,7 @@ make_backup() {
     run "Saving trinity-core's passwords and keys with it" save_core_settings_to "$environment_file"
     [ "$dry_run" -eq 1 ] || chmod 600 "$made_backup_file" "$environment_file"
     remove_old_backups
+    copy_backup_to_other_macs "$made_backup_file"
 }
 
 remove_old_backups() {
@@ -169,8 +176,76 @@ back_up_now() {
     summary_row "Database" "$(short_path "$made_backup_file") ($(file_size "$made_backup_file"))"
     summary_row "Passwords and keys" "$(short_path "${made_backup_file%.dump}.env")"
     summary_row "Backups kept" "$(count_backups) of at most $backups_to_keep"
+    summary_row "Copies on" "${copied_to:-this Mac only}"
     summary_end
-    note "For safety against a dead disk, copy $(short_path "$backup_folder") somewhere else now and then."
+    [ -n "$copied_to" ] \
+        || note "Until another Mac joins, copy $(short_path "$backup_folder") somewhere else now and then (a dead disk loses it)."
+}
+
+# ── copies on the other Macs ─────────────────────────────────────────────────
+
+node_agent_setting() {
+    sed -n "s/^$1=//p" "$node_agent_settings_file" 2>/dev/null
+}
+
+# Asks the backend (with this Mac's agent token) which other Macs keep copies. Not through run: it sends the token.
+fetch_backup_copy_plan() {
+    local plan_file="$1" backend_url node_id agent_token
+    backend_url="$(node_agent_setting BACKEND_URL)"
+    node_id="$(node_agent_setting NODE_ID)"
+    agent_token="$(node_agent_setting AGENT_TOKEN)"
+    [ -n "$backend_url" ] && [ -n "$node_id" ] && [ -n "$agent_token" ] || return 1
+    curl --fail --silent --max-time 20 --output "$plan_file" \
+        --header "Authorization: Bearer $agent_token" "$backend_url/api/nodes/$node_id/backup-copy"
+}
+
+# copy_file_to user address file  Sends one file over ssh; the other Mac's receiver saves it under its name.
+copy_file_to() {
+    ssh -i "$backup_copy_key" -o IdentitiesOnly=yes -o BatchMode=yes -o ConnectTimeout=10 \
+        -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile="$backup_copy_folder/known_hosts" \
+        "$1@$2" "$(basename "$3")" <"$3"
+}
+
+copy_backup_to() {
+    copy_file_to "$1" "$2" "$3"
+    copy_file_to "$1" "$2" "${3%.dump}.env"
+}
+
+# Copies the backup just made to every other Mac that keeps copies. A Mac that is offline or refuses is
+# a warning: the backup itself is safe on this Mac, and the next one is copied again. Sets copied_to.
+copy_backup_to_other_macs() {
+    local backup_file="$1" plan_file destination_count index name address username is_online
+    copied_to=""
+    if [ ! -f "$backup_copy_key" ]; then
+        note "Kept on this Mac only: it has no backup-copy key (setup/setup-mac.sh core makes one)."
+        return
+    fi
+    plan_file="$(mktemp "${TMPDIR:-/tmp}/trinity-backup-copy.XXXXXX")"
+    if ! fetch_backup_copy_plan "$plan_file"; then
+        rm -f "$plan_file"
+        warn "Could not ask the portal which Macs keep copies, so this backup is on this Mac only.
+The next backup tries again."
+        return
+    fi
+    destination_count="$(plutil -extract destinations raw -o - "$plan_file")"
+    if [ "$destination_count" -eq 0 ]; then
+        note "No other Macs yet: this backup is kept on this Mac only."
+    fi
+    for ((index = 0; index < destination_count; index++)); do
+        name="$(plutil -extract "destinations.$index.name" raw -o - "$plan_file")"
+        address="$(plutil -extract "destinations.$index.address" raw -o - "$plan_file")"
+        username="$(plutil -extract "destinations.$index.username" raw -o - "$plan_file")"
+        is_online="$(plutil -extract "destinations.$index.is_online" raw -o - "$plan_file")"
+        if [ "$is_online" != "true" ]; then
+            warn "$name is offline, so it gets no copy this time."
+            continue
+        fi
+        failure_message="$name did not take the copy. Check it is on, with Remote Login on (setup-mac-server.sh).
+If it was set up again from scratch, its ssh host key changed: remove its line from $(short_path "$backup_copy_folder/known_hosts")." \
+            try "Copying it to $name ($address)" copy_backup_to "$username" "$address" "$backup_file"
+        [ "$try_succeeded" -eq 0 ] || copied_to="${copied_to:+$copied_to, }$name"
+    done
+    rm -f "$plan_file"
 }
 
 # ── list ─────────────────────────────────────────────────────────────────────

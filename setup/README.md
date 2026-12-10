@@ -11,7 +11,7 @@ admin rights.
 | `setup-mac.sh core` | Mac #1 | Creates the `trinity-core` VM with the portal, backend and database, then makes Mac #1 a node too. Ends with the portal address, the first-admin link and the join code. |
 | `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances. |
 | `update.sh` | every Mac, Mac #1 first | Updates to a newer version (or back to an older one). On Mac #1 it backs up the database first. |
-| `database-backup.sh` | Mac #1 | `backup`, `list`, `restore FILE`, `schedule` (nightly at 03:00; `core` sets this up). |
+| `database-backup.sh` | Mac #1 | `backup`, `list`, `restore FILE`, `schedule` (nightly at 03:00; `core` sets this up). Every backup is also copied to the other Macs. |
 | `release.sh` | the developer's computer | Makes a new version from `main` and puts it on GitHub, for `update.sh`. |
 
 `setup-core-services.sh` runs inside `trinity-core`; `setup-mac.sh core` starts it, so it is never run by hand.
@@ -41,6 +41,28 @@ setup/update.sh --dry-run    # what it would do, changing nothing
 ```
 
 The portal is down for a few minutes during an update on Mac #1. Running instances keep running.
+
+## Database backups
+
+Mac #1 backs up the database every night at 03:00, before every update, before a restore, and before
+`setup-mac.sh core` changes an existing `trinity-core`. Each backup is a `.dump` file and a `.env` file
+with `trinity-core`'s passwords and keys; a restore needs both.
+
+- On Mac #1 they are kept in `~/.trinity/backups` (the newest 30).
+- Every other Mac keeps a copy of each backup in `~/.trinity/backups-from-<name of Mac #1>` (also the
+  newest 30), so a dead disk on Mac #1 loses nothing. Mac #1 sends them over ssh with a key of its own,
+  which the other Macs let in for one thing only: dropping backup files into that folder. With only one
+  Mac, backups stay on it; a Mac that joins later gets copies by itself.
+- A Mac that is offline at backup time misses that copy (a warning, not an error); the next one is
+  copied again. Copies need Remote Login on the receiving Macs, which `setup-mac-server.sh` turns on.
+- Macs set up before backup copies existed take part once `setup-mac.sh node` (or `core` on Mac #1)
+  runs on them again, for example with the next `update.sh`.
+
+```
+setup/database-backup.sh backup before-something   # one now (copied to the other Macs too)
+setup/database-backup.sh list
+setup/database-backup.sh restore FILE              # asks first; FILE may be a copy from another Mac
+```
 
 ## Options every script knows
 
