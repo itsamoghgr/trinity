@@ -30,6 +30,12 @@ class TartCommandError(NodeAgentError):
     status_code = status.HTTP_500_INTERNAL_SERVER_ERROR
 
 
+class InferenceEngineError(NodeAgentError):
+    """exo, the language model engine on this Mac, is not there or does not answer."""
+
+    status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+
+
 async def handle_node_agent_error(request: Request, error: NodeAgentError) -> JSONResponse:
     return JSONResponse(status_code=error.status_code, content={"detail": error.message})
 

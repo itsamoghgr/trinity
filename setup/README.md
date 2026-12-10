@@ -9,7 +9,7 @@ admin rights.
 | --- | --- | --- |
 | `setup-mac-server.sh` | every Mac, first | Turns the Mac into an always-on server: name, no sleep, start after a power failure, automatic login, Remote Login, no automatic macOS updates. Ends with what IT needs to know. |
 | `setup-mac.sh core` | Mac #1 | Creates the `trinity-core` VM with the portal, backend and database, then makes Mac #1 a node too. Ends with the portal address, the first-admin link and the join code. |
-| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances. |
+| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances. Asks once whether the Mac runs language models, and if so installs exo. |
 | `update.sh` | every Mac, Mac #1 first | Updates to a newer version (or back to an older one). On Mac #1 it backs up the database first. |
 | `database-backup.sh` | Mac #1 | `backup`, `list`, `restore FILE`, `schedule` (nightly at 03:00; `core` sets this up). Every backup is also copied to the other Macs. |
 | `release.sh` | the developer's computer | Makes a new version from `main` and puts it on GitHub, for `update.sh`. |
@@ -41,6 +41,35 @@ setup/update.sh --dry-run    # what it would do, changing nothing
 ```
 
 The portal is down for a few minutes during an update on Mac #1. Running instances keep running.
+
+## Language models (exo)
+
+`setup-mac.sh node` (and `core`, for Mac #1) asks once whether the Mac runs language models; the answer
+is kept in `~/.trinity/node-agent/.env` as `RUNS_LANGUAGE_MODELS`. With yes it:
+
+- downloads exo 1.0.71 from GitHub, checks the file's SHA-256 against the one in the script, and copies
+  out only the command-line program (`~/.trinity/exo/1.0.71`): no app, no menu-bar icon, no automatic
+  updates. A new exo version comes with a Trinity release, never by itself.
+- asks the portal (with the Mac's agent token) for the cluster key and the Hugging Face token, and keeps
+  them in `~/.trinity/exo/exo.env`, readable only by this user. Only exo with the same cluster key joins
+  Trinity's cluster, and the key also encrypts the traffic between the Macs.
+- adds a firewall rule (pf, anchor `com.apple/trinity-exo`, loaded at every start by the LaunchDaemon
+  `com.trinity.exo-firewall`): exo's API, port 52415, has no login, so it is open only on the Mac itself
+  and on Thunderbolt, where the other Macs check it. The portal never talks to exo directly; it goes
+  through the node-agent, with the agent token.
+- lets models use all but 8 GB of memory (`iogpu.wired_limit_mb`, set at every start by the
+  LaunchDaemon `com.trinity.gpu-memory`; macOS's own limit is about three quarters).
+- runs exo as `com.trinity.exo`, with models in `~/.trinity/models`. Running the script again keeps exo
+  running (restarting it would unload its models) unless its version or settings changed.
+
+Big models can run across Macs connected with Thunderbolt 5 cables: one cable between every pair of
+Macs, and not in the Thunderbolt port next to Ethernet. For the fastest way (RDMA), turn RDMA on once
+on each Mac, by hand: shut it down, hold the power button for 10 seconds, choose Options, open
+Utilities › Terminal, run `rdma_ctl enable`, and restart. Every Mac must run exactly the same macOS version.
+
+To stop a Mac running models, set `RUNS_LANGUAGE_MODELS=false` in `~/.trinity/node-agent/.env` and run
+`setup-mac.sh node` again: exo, its firewall rule and the memory setting are removed. Downloaded models
+stay in `~/.trinity/models` until you delete the folder.
 
 ## Database backups
 
@@ -99,6 +128,7 @@ Other logs on the Macs:
 | Log | What |
 | --- | --- |
 | `~/.trinity/logs/node-agent.log` | the node-agent on this Mac |
+| `~/.trinity/logs/exo.log` | exo, the language model engine, on this Mac |
 | `~/.trinity/logs/core-vm.log` | the `trinity-core` VM on Mac #1 |
 | `~/.trinity/logs/database-backup.log` | the nightly backups on Mac #1 |
 | `/root/.trinity/logs/setup/` inside `trinity-core` | `setup-core-services.sh` (`tart exec trinity-core sudo ls /root/.trinity/logs/setup/`) |

@@ -4,6 +4,9 @@
     POST   /api/language-models/check     what Trinity finds out about a Hugging Face model; saves nothing
     POST   /api/language-models           add a model (language_models.add)
     DELETE /api/language-models/{id}      remove one (language_models.manage, or whoever added it)
+
+    GET    /api/language-models/inference-engine-settings?node_id=…
+           for setup-mac.sh, with the Mac's agent token: the secrets exo needs on that Mac
 """
 
 import uuid
@@ -13,12 +16,14 @@ from fastapi import APIRouter, Depends, status
 
 from app.modules.language_models.dependencies import get_language_model_service
 from app.modules.language_models.schemas import (
+    InferenceEngineSettingsResponse,
     LanguageModelAddRequest,
     LanguageModelCheckRequest,
     LanguageModelCheckResponse,
     LanguageModelResponse,
 )
 from app.modules.language_models.service import LanguageModelService
+from app.modules.nodes.dependencies import get_agent_token
 from app.modules.roles.schemas import PermissionKey
 from app.modules.users.dependencies import require_any_permission, require_permission
 from app.modules.users.schemas import AuthenticatedUser
@@ -40,6 +45,16 @@ LanguageModelAdder = Annotated[AuthenticatedUser, Depends(require_permission(Per
 @router.get("", response_model=list[LanguageModelResponse])
 async def list_models(current_user: LanguageModelViewer, language_model_service: LanguageModelServiceDependency):
     return await language_model_service.list_models(current_user)
+
+
+@router.get("/inference-engine-settings", response_model=InferenceEngineSettingsResponse)
+async def get_inference_engine_settings(
+    node_id: uuid.UUID,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    language_model_service: LanguageModelServiceDependency,
+):
+    """Called by setup-mac.sh with the Mac's agent token instead of a user login."""
+    return await language_model_service.get_inference_engine_settings(node_id, agent_token)
 
 
 @router.post(

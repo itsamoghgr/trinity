@@ -11,7 +11,7 @@ A model is added only when it is safe and Trinity can run it with exo:
 It is pinned to the revision it was checked at, so every Mac downloads exactly that.
 
 Other modules call this service. They never use this module's repository or models directly.
-This module depends on the audit logs, nodes and users services.
+This module depends on the audit logs, nodes, system settings and users services.
 """
 
 import math
@@ -19,12 +19,14 @@ import re
 import uuid
 from typing import Any
 
+from app.core.configuration import get_settings
 from app.core.errors import InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
 from app.modules.language_models.models import LanguageModel
 from app.modules.language_models.repository import LanguageModelRepository
 from app.modules.language_models.schemas import (
+    InferenceEngineSettingsResponse,
     LanguageModelAddRequest,
     LanguageModelCheckRequest,
     LanguageModelCheckResponse,
@@ -32,6 +34,7 @@ from app.modules.language_models.schemas import (
 )
 from app.modules.nodes.service import NodeService
 from app.modules.roles.schemas import PermissionKey
+from app.modules.system_settings.service import SystemSettingsService
 from app.modules.users.schemas import AuthenticatedUser
 from app.modules.users.service import UserService
 
@@ -60,11 +63,13 @@ class LanguageModelService:
         language_model_repository: LanguageModelRepository,
         node_service: NodeService,
         user_service: UserService,
+        system_settings_service: SystemSettingsService,
         audit_log_service: AuditLogService,
     ) -> None:
         self.language_model_repository = language_model_repository
         self.node_service = node_service
         self.user_service = user_service
+        self.system_settings_service = system_settings_service
         self.audit_log_service = audit_log_service
 
     async def list_models(self, acting_user: AuthenticatedUser) -> list[LanguageModelResponse]:
@@ -129,6 +134,16 @@ class LanguageModelService:
             AuditAction.LANGUAGE_MODEL_REMOVED,
             language_model.id,
             language_model.hugging_face_repository,
+        )
+
+    async def get_inference_engine_settings(
+        self, node_id: uuid.UUID, agent_token: str | None
+    ) -> InferenceEngineSettingsResponse:
+        """For setup-mac.sh on a Mac, with its agent token: the secrets exo needs there."""
+        await self.node_service.authenticate_agent(node_id, agent_token)
+        return InferenceEngineSettingsResponse(
+            cluster_key=await self.system_settings_service.get_or_create_inference_engine_cluster_key(),
+            hugging_face_token=get_settings().hugging_face_token,
         )
 
     # ── Checking a model ────────────────────────────────────────────────────

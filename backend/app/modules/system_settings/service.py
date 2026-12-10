@@ -1,11 +1,14 @@
 """Business rules for the settings admins change for all of Trinity.
 
 Each setting has the permission needed to change it: the idle-unload time of language models needs
-language_models.manage. Every logged-in person may read the settings.
+language_models.manage. Every logged-in person may read the settings, except the exo cluster key,
+which only Macs get (through the language models module).
 
 Other modules call this service. They never use this module's repository or models directly.
 This module depends on the audit logs service.
 """
+
+import secrets
 
 from app.core.errors import NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
@@ -35,6 +38,16 @@ class SystemSettingsService:
     async def get_language_model_idle_unload_minutes(self) -> int | None:
         """How long a model may go without requests before it is unloaded; None: never."""
         return (await self._get_settings_row()).language_model_idle_unload_minutes
+
+    async def get_or_create_inference_engine_cluster_key(self) -> str:
+        """The secret every Mac gives exo, so only Trinity's Macs form a cluster. Made on first use."""
+        system_settings = await self.system_settings_repository.get_settings_for_update()
+        if system_settings is None:
+            raise NotFoundError("The system settings are missing. Run the database migrations again.")
+        if system_settings.inference_engine_cluster_key is None:
+            system_settings.inference_engine_cluster_key = secrets.token_hex(32)
+            await self.system_settings_repository.save_settings(system_settings)
+        return system_settings.inference_engine_cluster_key
 
     async def update_settings(
         self, actor: AuthenticatedUser, request: SystemSettingsUpdateRequest

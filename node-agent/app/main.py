@@ -13,6 +13,7 @@ from fastapi import FastAPI
 
 from app.core.errors import register_error_handlers
 from app.core.logging import RequestLoggingMiddleware, configure_logging
+from app.modules.inference_engine.router import router as inference_engine_router
 from app.modules.node_status.dependencies import get_node_status_service
 from app.modules.node_status.router import router as node_status_router
 from app.modules.virtual_machines.router import router as virtual_machines_router
@@ -34,3 +35,4 @@ app.add_middleware(RequestLoggingMiddleware)
 
 app.include_router(node_status_router)
 app.include_router(virtual_machines_router)
+app.include_router(inference_engine_router)

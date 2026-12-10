@@ -40,6 +40,15 @@ class LanguageModelCheckResponse(BaseModel):
     fits_on_one_mac: bool | None = None
 
 
+class InferenceEngineSettingsResponse(BaseModel):
+    """What setup-mac.sh gives exo on a Mac. Only for Macs, with their agent token: both are secrets."""
+
+    # exo's EXO_LIBP2P_NAMESPACE: only exo installs with the same key form a cluster together.
+    cluster_key: str
+    # exo's HF_TOKEN, for gated models; empty when Trinity has none.
+    hugging_face_token: str
+
+
 class LanguageModelResponse(BaseModel):
     id: uuid.UUID
     hugging_face_repository: str

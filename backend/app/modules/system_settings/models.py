@@ -26,5 +26,8 @@ class SystemSettings(Base):
     id: Mapped[int] = mapped_column(primary_key=True, server_default=text("1"))
     # How long a model may go without requests before Trinity unloads it. None: never.
     language_model_idle_unload_minutes: Mapped[int | None]
+    # The secret that lets Trinity's Macs form one exo cluster (exo encrypts their traffic with it).
+    # Made the first time a Mac asks; handed only to Macs, never shown in the portal.
+    inference_engine_cluster_key: Mapped[str | None]
     updated_by_user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"))
     updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())
