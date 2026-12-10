@@ -157,7 +157,7 @@ See inside trinity-core: cd $deploy_folder && sudo docker compose logs supabase-
 
 check_first_admin() {
     step "The first admin"
-    if ! curl --fail --silent http://localhost/api/users/first-admin | grep -q '"is_needed":true'; then
+    if ! curl --fail --silent http://localhost/api/users/first-admin | grep '"is_needed":true' >/dev/null; then
         success "An admin already exists. Admins invite everyone else from the portal."
         return
     fi

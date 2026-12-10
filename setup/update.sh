@@ -82,7 +82,7 @@ numbered_versions_newest_first() {
 }
 
 runs_trinity_core() {
-    command -v tart >/dev/null && tart list --format json 2>/dev/null | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""
+    command -v tart >/dev/null && tart list --format json 2>/dev/null | grep "\"Name\" *: *\"$core_virtual_machine_name\"" >/dev/null
 }
 
 newest_backup_matching() {
@@ -112,6 +112,9 @@ To drop these: git -C $trinity_folder checkout -- ."
 
 fetch_versions() {
     step "Getting the versions from GitHub"
+    # Fetching changes nothing that is installed, and a dry run needs the versions too: "local" makes
+    # run() see dry_run=0 here only.
+    local dry_run=0
     run "Fetching the versions from GitHub" git_in_trinity fetch --quiet --tags --force origin \
         || fail "Could not reach GitHub. Check the internet connection, then run this again."
 }

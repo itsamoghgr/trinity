@@ -80,11 +80,11 @@ check_script_arguments() {
 
 # Newer models do not say "MacBook" in hw.model, so a laptop is recognised by its battery.
 is_laptop() {
-    pmset -g batt | grep -q InternalBattery
+    pmset -g batt | grep InternalBattery >/dev/null
 }
 
 core_virtual_machine_exists() {
-    tart list --format json 2>/dev/null | grep -q "\"Name\" *: *\"$core_virtual_machine_name\""
+    tart list --format json 2>/dev/null | grep "\"Name\" *: *\"$core_virtual_machine_name\"" >/dev/null
 }
 
 # ── Checks ───────────────────────────────────────────────────────────────────
@@ -186,7 +186,7 @@ install_tart() {
 # Downloads the Ubuntu image unless this Mac already has it.
 get_ubuntu_image() {
     # The plain table, not JSON: the JSON writes the name with escaped slashes (ghcr.io\/...).
-    if tart list --source oci 2>/dev/null | awk 'NR > 1 { print $2 }' | grep -qxF "$ubuntu_image"; then
+    if tart list --source oci 2>/dev/null | awk 'NR > 1 { print $2 }' | grep -xF "$ubuntu_image" >/dev/null; then
         success "The Ubuntu image is already here ($ubuntu_image)"
     else
         # Several GB: Tart's own progress stays on the screen.
@@ -419,7 +419,7 @@ tart exec $core_virtual_machine_name sudo ls /root/.trinity/logs/setup/"
 
 print_core_summary() {
     local portal_address="$1" join_code="$2" setup_link=""
-    if curl --fail --silent --max-time 10 "$portal_address/api/users/first-admin" | grep -q '"is_needed":true'; then
+    if curl --fail --silent --max-time 10 "$portal_address/api/users/first-admin" | grep '"is_needed":true' >/dev/null; then
         setup_link="$portal_address/setup?code=$(read_core_setting FIRST_ADMIN_SETUP_CODE)"
     fi
     summary_start "Trinity is running"
@@ -667,14 +667,14 @@ print_node_summary() {
 # while the Mac still looks online because its own reports go out. So the script allows it up front.
 allow_node_agent_through_firewall() {
     local firewall="/usr/libexec/ApplicationFirewall/socketfilterfw" python_program
-    if ! "$firewall" --getglobalstate | grep -q "enabled"; then
+    if ! "$firewall" --getglobalstate | grep "enabled" >/dev/null; then
         success "The macOS firewall is off; nothing to let through"
         return
     fi
     # The real program behind the venv's python link: the firewall decides per program file.
     python_program="$("$node_agent_folder/.venv/bin/python" -c 'import os, sys; print(os.path.realpath(sys.executable))')"
     run "Letting the node-agent through the macOS firewall" unblock_in_firewall "$firewall" "$python_program"
-    if "$firewall" --getblockall | grep -q "enabled"; then
+    if "$firewall" --getblockall | grep "enabled" >/dev/null; then
         warn "The firewall blocks all incoming connections, so the portal cannot reach this Mac.
 Turn off \"Block all incoming connections\" in System Settings › Network › Firewall › Options."
     fi
@@ -807,7 +807,7 @@ set_up_jump_account() {
         fail "The $jump_username ssh rules did not check out, so they were removed again."
     fi
 
-    if sudo systemsetup -getremotelogin 2>/dev/null | grep -q "On"; then
+    if sudo systemsetup -getremotelogin 2>/dev/null | grep "On" >/dev/null; then
         success "Remote Login is on"
     else
         try "Turning on Remote Login" sudo systemsetup -setremotelogin on \

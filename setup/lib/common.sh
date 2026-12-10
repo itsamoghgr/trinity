@@ -5,6 +5,9 @@
 #
 # and then calls start_script once, before anything else is printed.
 #
+# With "set -o pipefail", never pipe into "grep -q": it stops reading at the first match, the command
+# before it then dies of SIGPIPE, and the whole test fails although it matched. Use grep … >/dev/null.
+#
 # Works with the bash 3.2 that comes with macOS (no associative arrays, no ${variable,,}, no read -t 0.5)
 # and with the newer bash inside trinity-core.
 
@@ -262,7 +265,7 @@ run() {
     shift
     log_line "  \$ $*"
     if [ "$dry_run" -eq 1 ]; then
-        printf '    %s%s would%s %s\n' "$style_dim" "$symbol_arrow" "$style_reset" "$description"
+        printf '    %s%s skipped (dry run):%s %s\n' "$style_dim" "$symbol_arrow" "$style_reset" "$description"
         return 0
     fi
 

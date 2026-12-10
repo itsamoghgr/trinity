@@ -44,7 +44,7 @@ USAGE
 
 # Newer models do not say "MacBook" in hw.model, so a laptop is recognised by its battery.
 is_laptop() {
-    pmset -g batt | grep -q InternalBattery
+    pmset -g batt | grep InternalBattery >/dev/null
 }
 
 # The device of a hardware port (for example en0 for "Ethernet"), empty when the Mac has none.
@@ -125,7 +125,7 @@ set_automatic_login() {
     note "The node-agent and the VMs run in $this_user's session, so after a power failure they only"
     note "start again once someone is logged in. Automatic login does that without anyone at the Mac."
 
-    if fdesetup status 2>/dev/null | grep -q "FileVault is On"; then
+    if fdesetup status 2>/dev/null | grep "FileVault is On" >/dev/null; then
         warn "FileVault is on, and macOS never logs in automatically while it is.
 After a power failure this Mac stops at the FileVault password and Trinity stays down on it
 until someone types the password at the Mac (or over Screen Sharing, which also needs a login).
@@ -168,7 +168,7 @@ System Settings › Users & Groups › Automatically log in as › $this_user."
 
 set_remote_login() {
     step "Turning on Remote Login (ssh)"
-    if sudo systemsetup -getremotelogin 2>/dev/null | grep -q "On"; then
+    if sudo systemsetup -getremotelogin 2>/dev/null | grep "On" >/dev/null; then
         success "Remote Login is already on"
     else
         try "Turning on Remote Login" turn_on_remote_login \
@@ -178,7 +178,7 @@ set_remote_login() {
     # When Remote Login is limited to some users, this group lists them. setup-mac.sh may add trinity-jump to it,
     # so this user is added too: otherwise the admin could lock themselves out of ssh.
     if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
-        if dsmemberutil checkmembership -U "$this_user" -G com.apple.access_ssh 2>/dev/null | grep -q "is a member"; then
+        if dsmemberutil checkmembership -U "$this_user" -G com.apple.access_ssh 2>/dev/null | grep "is a member" >/dev/null; then
             success "Remote Login is limited to some users; $this_user is one of them"
         else
             run "Letting $this_user use Remote Login (it is limited to some users)" \
@@ -218,7 +218,7 @@ turn_on_screen_sharing() {
 
 set_time() {
     step "Keeping the clock right (network time)"
-    if sudo systemsetup -getusingnetworktime 2>/dev/null | grep -q "On"; then
+    if sudo systemsetup -getusingnetworktime 2>/dev/null | grep "On" >/dev/null; then
         success "Network time is already on"
         return
     fi
@@ -280,10 +280,10 @@ print_summary() {
         ethernet_hardware_address="$(ifconfig "$ethernet_device" 2>/dev/null | awk '/ether / { print $2; exit }')"
         ethernet_address="$(ipconfig getifaddr "$ethernet_device" 2>/dev/null || echo "none")"
     fi
-    if profiles status -type enrollment 2>/dev/null | grep -q "MDM enrollment: Yes"; then
+    if profiles status -type enrollment 2>/dev/null | grep "MDM enrollment: Yes" >/dev/null; then
         managed="yes: ask IT for the ports below"
     fi
-    /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null | grep -q "enabled" \
+    /usr/libexec/ApplicationFirewall/socketfilterfw --getglobalstate 2>/dev/null | grep "enabled" >/dev/null \
         && firewall="on (setup-mac.sh lets the node-agent through)"
 
     summary_start "What IT needs to know about this Mac"
