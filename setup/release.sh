@@ -52,6 +52,9 @@ check_script_arguments() {
             *) reject_arguments "Unknown: $argument" ;;
         esac
     done
+    if [ "$assume_yes" -eq 1 ] && [ -z "$kind_of_version" ]; then
+        reject_arguments "With --yes, say the kind of version: patch, minor or major."
+    fi
 }
 
 git_in_trinity() { git -C "$trinity_folder" "$@"; }
@@ -250,9 +253,6 @@ dry_run_supported=1
 total_steps=5
 rerun_hint="Nothing was made; running it again is safe."
 start_script "release" "Release" "Makes a new version from main and puts it on GitHub." "$@"
-if [ "$assume_yes" -eq 1 ] && [ -z "$kind_of_version" ]; then
-    reject_arguments "With --yes, say the kind of version: patch, minor or major."
-fi
 check_what_would_be_released
 choose_version
 run_the_checks
