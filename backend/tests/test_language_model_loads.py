@@ -117,7 +117,8 @@ async def test_when_no_mac_has_room_the_answer_is_busy(
 
     response = await load(client, admin, language_model)
 
-    assert response.status_code == 409
+    assert response.status_code == 503
+    assert response.headers["retry-after"] == "60"
     assert "Busy" in response.json()["detail"]
     assert "Try again later" in response.json()["detail"]
     assert fake_node_agent.exo.instances == {}
@@ -134,7 +135,7 @@ async def test_memory_taken_by_instances_is_not_available_to_models(
 
     response = await load(client, admin, language_model)
 
-    assert response.status_code == 409
+    assert response.status_code == 503
     assert "Busy" in response.json()["detail"]
 
 
@@ -149,7 +150,7 @@ async def test_only_macs_with_the_model_on_disk_and_exo_running_are_used(
 
     response = await load(client, admin, language_model)
 
-    assert response.status_code == 409
+    assert response.status_code == 503
     assert "No Mac can run" in response.json()["detail"]
 
 

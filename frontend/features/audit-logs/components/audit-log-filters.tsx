@@ -16,6 +16,7 @@ const TARGET_TYPE_LABELS: Record<AuditTargetType, string> = {
   instance: "Instances",
   system_settings: "System settings",
   language_model: "Language models",
+  api_key: "API keys",
 }
 
 type AuditLogFiltersProps = {

@@ -73,5 +73,11 @@ async def get_database_session() -> AsyncIterator[AsyncSession]:
             raise
 
 
+def get_session_factory() -> async_sessionmaker[AsyncSession]:
+    """For work that outlives the request's own session, such as recording a streamed answer once it ended:
+    the repository opens a session of its own with it. Tests replace it with their test session."""
+    return session_factory
+
+
 # Every repository asks for the session through this, so a request always shares one session and one transaction.
 DatabaseSession = Annotated[AsyncSession, Depends(get_database_session, scope="function")]

@@ -1,6 +1,14 @@
 /** Shapes from the backend's audit_logs module (backend/app/modules/audit_logs/schemas.py). */
 
-export type AuditTargetType = "user" | "role" | "node" | "access_request" | "instance" | "system_settings" | "language_model"
+export type AuditTargetType =
+  | "user"
+  | "role"
+  | "node"
+  | "access_request"
+  | "instance"
+  | "system_settings"
+  | "language_model"
+  | "api_key"
 
 export type AuditAction =
   | "user.invited"
@@ -43,6 +51,8 @@ export type AuditAction =
   | "language_model.removed"
   | "language_model.loaded"
   | "language_model.unloaded"
+  | "api_key.created"
+  | "api_key.revoked"
 
 export type AuditLogEntry = {
   id: string

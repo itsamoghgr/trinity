@@ -167,11 +167,28 @@ class LanguageModelService:
         language_model = await self.language_model_repository.get_model(model_id)
         if language_model is None:
             raise NotFoundError("Model not found.")
+        return self._to_summary(language_model)
+
+    async def list_model_summaries(self) -> list[LanguageModelSummary]:
+        language_models = await self.language_model_repository.list_models()
+        return [self._to_summary(language_model) for language_model in language_models]
+
+    async def find_model_by_name(self, name: str) -> LanguageModelSummary | None:
+        """The model a request names, as "organisation/model" in any capitals (the gateway's "model")."""
+        wanted = name.strip().lower()
+        for language_model in await self.language_model_repository.list_models():
+            if language_model.hugging_face_repository.lower() == wanted:
+                return self._to_summary(language_model)
+        return None
+
+    @staticmethod
+    def _to_summary(language_model: LanguageModel) -> LanguageModelSummary:
         return LanguageModelSummary(
             id=language_model.id,
             hugging_face_repository=language_model.hugging_face_repository,
             revision=language_model.revision,
             estimated_memory_in_gigabytes=language_model.estimated_memory_in_gigabytes,
+            created_at=language_model.created_at,
         )
 
     async def list_node_ids_with_ready_copy(self, model_id: uuid.UUID) -> set[uuid.UUID]:

@@ -1,4 +1,4 @@
-"""Database tables for the language models loaded on the Macs. Only this module uses them."""
+"""Database tables for the language models loaded on the Macs, and the requests to them. Only this module uses them."""
 
 import uuid
 from datetime import datetime
@@ -52,3 +52,30 @@ class LanguageModelLoadShare(Base):
     )
     node_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), primary_key=True, index=True)
     memory_in_gigabytes: Mapped[int]
+
+
+class LanguageModelRequest(Base):
+    """One request to the gateway (/v1): who, with which key, to which model, and what it cost."""
+
+    __tablename__ = "language_model_requests"
+    __table_args__ = (
+        CheckConstraint("outcome IN ('answered', 'failed', 'cancelled')", name="outcome_allowed_values"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    user_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("users.id", ondelete="SET NULL"), index=True)
+    # None for requests from the portal (a login, not a key), or when the key was revoked since.
+    api_key_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("api_keys.id", ondelete="SET NULL"))
+    language_model_id: Mapped[uuid.UUID | None] = mapped_column(
+        ForeignKey("language_models.id", ondelete="SET NULL")
+    )
+    # Kept as well, so the record still says which model after it left the library.
+    hugging_face_repository: Mapped[str]
+    # answered; failed (exo or a Mac failed); cancelled (the caller went away before the end).
+    outcome: Mapped[str]
+    # From exo's answer; None when it ended before saying.
+    prompt_tokens: Mapped[int | None]
+    completion_tokens: Mapped[int | None]
+    # From the request arriving to the last byte of the answer, waiting for a load included.
+    duration_in_milliseconds: Mapped[int]
+    created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)

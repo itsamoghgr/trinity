@@ -48,6 +48,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "language_model.removed": "removed the language model",
   "language_model.loaded": "loaded the language model",
   "language_model.unloaded": "unloaded the language model",
+  "api_key.created": "created the API key",
+  "api_key.revoked": "revoked the API key",
 }
 
 function describeValue(value: unknown): string {

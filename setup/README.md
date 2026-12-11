@@ -83,6 +83,22 @@ Macs, and not in the Thunderbolt port next to Ethernet. For the fastest way (RDM
 on each Mac, by hand: shut it down, hold the power button for 10 seconds, choose Options, open
 Utilities › Terminal, run `rdma_ctl enable`, and restart. Every Mac must run exactly the same macOS version.
 
+### Using the models from other programs
+
+Trinity answers like OpenAI's API at `http://<Trinity's address>/v1` (`/v1/chat/completions` and
+`/v1/models`), so OpenAI's SDKs and most AI tools work with it: set the base URL to that address, the API
+key to a Trinity API key, and the model to its name in the library, for example
+`mlx-community/Qwen3-4B-4bit`. Anyone with `language_models.use` makes their own keys (up to 10, shown once,
+expiring after 30, 90 or 365 days, or never). A model that is not loaded loads on the first request, which
+waits for it (up to 10 minutes); when no Mac has the memory free, the answer is 503 "busy" with
+`Retry-After`. Every request is recorded with its tokens, for the usage pages.
+
+```
+curl http://<Trinity's address>/v1/chat/completions -H "Authorization: Bearer trinity_…" \
+  -H "Content-Type: application/json" \
+  -d '{"model": "mlx-community/Qwen3-4B-4bit", "messages": [{"role": "user", "content": "Hello"}]}'
+```
+
 ## Database backups
 
 Mac #1 backs up the database every night at 03:00, before every update, before a restore, and before

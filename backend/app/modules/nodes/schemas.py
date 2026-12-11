@@ -5,6 +5,8 @@ Other modules may use these shapes; they never use this module's models or repos
 
 import ipaddress
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 from typing import Annotated
@@ -281,3 +283,13 @@ class CapacityRequest(BaseModel):
     cpu_cores: int
     memory_in_gigabytes: int
     disk_in_gigabytes: int
+
+
+@dataclass
+class InferenceEngineAnswer:
+    """exo's answer, passed on through the Mac's node-agent: its status now, its body as it arrives
+    (chat answers stream). Iterating body to the end, or closing it, ends the connection."""
+
+    status_code: int
+    content_type: str
+    body: AsyncIterator[bytes]

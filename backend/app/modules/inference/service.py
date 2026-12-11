@@ -15,25 +15,40 @@ Other modules call this service. They never use this module's repository or mode
 This module depends on the audit logs, language models, nodes, system settings and users services.
 """
 
+import asyncio
+import json
 import math
+import time
 import uuid
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from app.core.errors import ConflictError, ExternalServiceError, NotFoundError
+from app.core.errors import (
+    ConflictError,
+    ExternalServiceError,
+    InvalidRequestError,
+    NotFoundError,
+    ServiceBusyError,
+    gateway_error_body,
+)
 from app.core.logging import get_logger
 from app.modules.audit_logs.schemas import AuditAction, AuditActor
 from app.modules.audit_logs.service import AuditLogService
-from app.modules.inference.models import LanguageModelLoad, LanguageModelLoadShare
+from app.modules.inference.models import LanguageModelLoad, LanguageModelLoadShare, LanguageModelRequest
 from app.modules.inference.repository import InferenceRepository
 from app.modules.inference.schemas import (
+    GatewayAnswer,
+    GatewayCaller,
     LanguageModelLoadResponse,
     LoadShareResponse,
     LoadState,
+    RequestOutcome,
     UnloadReason,
 )
+from app.modules.language_models.schemas import LanguageModelSummary
 from app.modules.language_models.service import LanguageModelService
-from app.modules.nodes.schemas import InferenceEngineState, NodeResponse, NodeStatus
+from app.modules.nodes.schemas import InferenceEngineAnswer, InferenceEngineState, NodeResponse, NodeStatus
 from app.modules.nodes.service import NodeService
 from app.modules.system_settings.service import SystemSettingsService
 from app.modules.users.service import UserService
@@ -49,6 +64,11 @@ MEMORY_FOR_CONVERSATIONS_IN_GIGABYTES = 2
 TIME_FOR_EXO_TO_SHOW_A_NEW_LOAD = timedelta(minutes=2)
 # How long exo may take to read a model into memory before it counts as failed.
 LONGEST_LOADING_TIME = timedelta(minutes=30)
+# A gateway request for a model that is loading waits this long for it, checking exo this often.
+LONGEST_WAIT_FOR_A_LOAD_IN_SECONDS = 10 * 60
+SECONDS_BETWEEN_LOAD_CHECKS = 2.0
+# A non-streamed answer is read for its token counts only up to this size.
+LONGEST_ANSWER_READ_FOR_USAGE_IN_BYTES = 10 * 1024 * 1024
 
 BUSY_MESSAGE = (
     "Busy: the Macs that have {model} do not have enough free memory for it right now "
@@ -88,12 +108,13 @@ class InferenceService:
 
     async def load_model(self, model_id: uuid.UUID, actor: AuditActor) -> LanguageModelLoadResponse:
         language_model = await self.language_model_service.get_model_summary(model_id)
+        await self.inference_repository.lock_model_for_loading(model_id)
         if await self.inference_repository.find_load_of_model(model_id) is not None:
             raise ConflictError(f"{language_model.hugging_face_repository} is already loaded.")
 
         nodes = await self._nodes_that_can_run(model_id)
         if not nodes:
-            raise ConflictError(
+            raise ServiceBusyError(
                 f"No Mac can run {language_model.hugging_face_repository} yet. It runs on Macs with language "
                 "models switched on, exo running, and the model's copy ready (see the Models page)."
             )
@@ -140,7 +161,7 @@ class InferenceService:
             )
             return await self._to_response(load, nodes_by_id)
 
-        raise ConflictError(BUSY_MESSAGE.format(model=language_model.hugging_face_repository))
+        raise ServiceBusyError(BUSY_MESSAGE.format(model=language_model.hugging_face_repository))
 
     async def _nodes_that_can_run(self, model_id: uuid.UUID) -> list[NodeResponse]:
         node_ids_with_copy = await self.language_model_service.list_node_ids_with_ready_copy(model_id)
@@ -240,42 +261,51 @@ class InferenceService:
         nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
         exo_state = await self._read_exo_state(nodes_by_id)
         idle_unload_minutes = await self.system_settings_service.get_language_model_idle_unload_minutes()
-        now = datetime.now(UTC)
-
         for load in loads:
-            if self._lost_its_engine(load, nodes_by_id):
-                await self._unload_quietly(load, nodes_by_id, UnloadReason.ENGINE_STOPPED)
-                continue
-            if exo_state is None:
-                continue  # exo could not be asked this time; nothing is concluded from that
-            exo_instance = (exo_state.get("instances") or {}).get(load.exo_instance_id)
-            if exo_instance is None:
-                if now - load.loaded_at > TIME_FOR_EXO_TO_SHOW_A_NEW_LOAD:
-                    await self._forget(load, None, UnloadReason.ENGINE_STOPPED)
-                continue
-            runner_statuses = self._runner_statuses(exo_instance, exo_state)
-            if any(status in FAILED_RUNNER_STATUSES for status, _ in runner_statuses):
+            await self._check(load, nodes_by_id, exo_state, idle_unload_minutes)
+
+    async def _check(
+        self,
+        load: LanguageModelLoad,
+        nodes_by_id: dict[uuid.UUID, NodeResponse],
+        exo_state: dict[str, Any] | None,
+        idle_unload_minutes: int | None,
+    ) -> None:
+        """Brings one load in step with exo: ready, still loading, or unloaded (and forgotten)."""
+        now = datetime.now(UTC)
+        if self._lost_its_engine(load, nodes_by_id):
+            await self._unload_quietly(load, nodes_by_id, UnloadReason.ENGINE_STOPPED)
+            return
+        if exo_state is None:
+            return  # exo could not be asked this time; nothing is concluded from that
+        exo_instance = (exo_state.get("instances") or {}).get(load.exo_instance_id)
+        if exo_instance is None:
+            if now - load.loaded_at > TIME_FOR_EXO_TO_SHOW_A_NEW_LOAD:
+                await self._forget(load, None, UnloadReason.ENGINE_STOPPED)
+            return
+        runner_statuses = self._runner_statuses(exo_instance, exo_state)
+        if any(status in FAILED_RUNNER_STATUSES for status, _ in runner_statuses):
+            await self._unload_quietly(load, nodes_by_id, UnloadReason.FAILED)
+            return
+        if runner_statuses and all(status in READY_RUNNER_STATUSES for status, _ in runner_statuses):
+            if load.state != LoadState.READY:
+                load.state = LoadState.READY.value
+                # The idle time counts from when the model became usable.
+                load.last_used_at = now
+                load.layers_loaded = load.total_layers
+        else:
+            self._follow_loading_progress(load, runner_statuses)
+            if now - load.loaded_at > LONGEST_LOADING_TIME:
                 await self._unload_quietly(load, nodes_by_id, UnloadReason.FAILED)
-                continue
-            if runner_statuses and all(status in READY_RUNNER_STATUSES for status, _ in runner_statuses):
-                if load.state != LoadState.READY:
-                    load.state = LoadState.READY.value
-                    # The idle time counts from when the model became usable.
-                    load.last_used_at = now
-                    load.layers_loaded = load.total_layers
-            else:
-                self._follow_loading_progress(load, runner_statuses)
-                if now - load.loaded_at > LONGEST_LOADING_TIME:
-                    await self._unload_quietly(load, nodes_by_id, UnloadReason.FAILED)
-                    continue
-            if (
-                load.state == LoadState.READY
-                and idle_unload_minutes is not None
-                and now - load.last_used_at > timedelta(minutes=idle_unload_minutes)
-            ):
-                await self._unload_quietly(load, nodes_by_id, UnloadReason.IDLE)
-                continue
-            await self.inference_repository.save_load(load)
+                return
+        if (
+            load.state == LoadState.READY
+            and idle_unload_minutes is not None
+            and now - load.last_used_at > timedelta(minutes=idle_unload_minutes)
+        ):
+            await self._unload_quietly(load, nodes_by_id, UnloadReason.IDLE)
+            return
+        await self.inference_repository.save_load(load)
 
     async def _unload_quietly(
         self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse], reason: UnloadReason
@@ -353,6 +383,141 @@ class InferenceService:
             and node.inference_engine.state == InferenceEngineState.RUNNING
         )
 
+    # ── The gateway (/v1, OpenAI-compatible) ───────────────────────────────
+
+    async def list_gateway_models(self) -> dict[str, Any]:
+        """GET /v1/models: the library, as OpenAI lists models. Any of them can be asked for: unloaded ones
+        load on the first request."""
+        return {
+            "object": "list",
+            "data": [
+                {
+                    "id": language_model.hugging_face_repository,
+                    "object": "model",
+                    "created": int(language_model.created_at.timestamp()),
+                    "owned_by": language_model.hugging_face_repository.split("/")[0],
+                }
+                for language_model in await self.language_model_service.list_model_summaries()
+            ],
+        }
+
+    async def answer_chat(self, caller: GatewayCaller, request_body: dict[str, Any]) -> GatewayAnswer:
+        """POST /v1/chat/completions: loads the model if needed (waiting for it), then passes the request to
+        exo on one of its Macs and hands back exo's answer as it streams. Every request is recorded."""
+        started_at = time.monotonic()
+        model_name = request_body.get("model")
+        if not isinstance(model_name, str) or not model_name.strip():
+            raise InvalidRequestError('Say which model to use in "model", for example "mlx-community/Qwen3-4B-4bit".')
+        language_model = await self.language_model_service.find_model_by_name(model_name)
+        if language_model is None:
+            raise NotFoundError(f"The model {model_name} is not in Trinity's library. GET /v1/models lists them.")
+
+        load = await self._ready_load_of(language_model, caller)
+        load.last_used_at = datetime.now(UTC)
+        await self.inference_repository.save_load(load)
+        node = self._a_running_node_of(load, {node.id: node for node in await self.node_service.list_nodes()})
+        await self.inference_repository.commit()
+        if node is None:
+            raise ServiceBusyError(f"{language_model.hugging_face_repository} is being moved. Try again in a minute.")
+
+        forwarded_body = {**request_body, "model": language_model.hugging_face_repository}
+        answer = await self.node_service.stream_from_inference_engine(node.id, "v1/chat/completions", forwarded_body)
+        record = LanguageModelRequest(
+            user_id=caller.user.id,
+            api_key_id=caller.api_key_id,
+            language_model_id=language_model.id,
+            hugging_face_repository=language_model.hugging_face_repository,
+            outcome=RequestOutcome.FAILED.value,
+            duration_in_milliseconds=0,
+        )
+        if answer.status_code >= 400:
+            return await self._pass_on_exo_error(answer, record, started_at)
+        return GatewayAnswer(
+            status_code=answer.status_code,
+            content_type=answer.content_type,
+            body=self._pass_on_and_record(answer, record, started_at, is_streamed=bool(request_body.get("stream"))),
+        )
+
+    async def _ready_load_of(self, language_model: LanguageModelSummary, caller: GatewayCaller) -> LanguageModelLoad:
+        """The model's load once exo has it ready: loaded now if it was not (anyone with
+        language_models.use may cause that), and waited for, up to 10 minutes."""
+        load = await self.inference_repository.find_load_of_model(language_model.id)
+        if load is None:
+            try:
+                await self.load_model(language_model.id, caller.user)
+            except ConflictError:
+                pass  # someone else's request loaded it a moment ago
+            # Seen by everyone from now on, and the Macs' rows are unlocked while this request waits.
+            await self.inference_repository.commit()
+            load = await self.inference_repository.find_load_of_model(language_model.id)
+
+        deadline = time.monotonic() + LONGEST_WAIT_FOR_A_LOAD_IN_SECONDS
+        while True:
+            if load is None:
+                raise ServiceBusyError(
+                    f"{language_model.hugging_face_repository} could not be loaded: exo failed, or one of its "
+                    "Macs stopped. Try again later; if it keeps failing, ask an admin to check the Macs."
+                )
+            if load.state == LoadState.READY:
+                return load
+            if time.monotonic() > deadline:
+                raise ServiceBusyError(
+                    f"{language_model.hugging_face_repository} is still loading. Try again in a few minutes."
+                )
+            await asyncio.sleep(SECONDS_BETWEEN_LOAD_CHECKS)
+            load = await self.inference_repository.get_load_for_update(load.id)
+            if load is not None and load.state != LoadState.READY:
+                nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+                await self._check(load, nodes_by_id, await self._read_exo_state(nodes_by_id), None)
+                load = await self.inference_repository.find_load_of_model(language_model.id)
+            await self.inference_repository.commit()
+
+    async def _pass_on_exo_error(
+        self, answer: InferenceEngineAnswer, record: LanguageModelRequest, started_at: float
+    ) -> GatewayAnswer:
+        text = b""
+        async for chunk in answer.body:
+            text += chunk
+        try:
+            message = str(json.loads(text).get("detail") or text.decode(errors="replace"))
+        except (ValueError, AttributeError):
+            message = text.decode(errors="replace") or "exo did not answer."
+        record.duration_in_milliseconds = elapsed_milliseconds(started_at)
+        await self.inference_repository.record_request(record)
+        body = json.dumps(gateway_error_body(answer.status_code, f"exo: {message[:1000]}")).encode()
+
+        async def error_body() -> AsyncIterator[bytes]:
+            yield body
+
+        return GatewayAnswer(status_code=answer.status_code, content_type="application/json", body=error_body())
+
+    async def _pass_on_and_record(
+        self, answer: InferenceEngineAnswer, record: LanguageModelRequest, started_at: float, is_streamed: bool
+    ) -> AsyncIterator[bytes]:
+        """Hands on exo's answer as it arrives, reading the token counts from it on the way, then records the
+        request: answered, failed (the answer broke off), or cancelled (the caller went away)."""
+        usage_reader = UsageReader(is_streamed)
+        try:
+            async for chunk in answer.body:
+                usage_reader.feed(chunk)
+                yield chunk
+            record.outcome = RequestOutcome.ANSWERED.value
+        except (asyncio.CancelledError, GeneratorExit):
+            record.outcome = RequestOutcome.CANCELLED.value
+            raise
+        except ExternalServiceError as error:
+            logger.warning("inference.answer_broke_off", model=record.hugging_face_repository, error=error.message)
+        finally:
+            await answer.body.aclose()
+            usage = usage_reader.usage()
+            record.prompt_tokens = usage.get("prompt_tokens")
+            record.completion_tokens = usage.get("completion_tokens")
+            record.duration_in_milliseconds = elapsed_milliseconds(started_at)
+            try:
+                await self.inference_repository.record_request(record)
+            except Exception:
+                logger.exception("inference.request_not_recorded", model=record.hugging_face_repository)
+
     async def _to_response(
         self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]
     ) -> LanguageModelLoadResponse:
@@ -389,3 +554,46 @@ def share_in_gigabytes(weights_share_in_bytes: int) -> int:
         math.ceil(max(0, weights_share_in_bytes) * (1 + MEMORY_OVERHEAD_FRACTION) / BYTES_IN_A_GIGABYTE)
         + MEMORY_FOR_CONVERSATIONS_IN_GIGABYTES
     )
+
+
+def elapsed_milliseconds(started_at: float) -> int:
+    return int((time.monotonic() - started_at) * 1000)
+
+
+class UsageReader:
+    """Finds the token counts ("usage") in exo's answer as it passes: in the last event of a streamed answer
+    (server-sent events, "data: {...}" lines), or in the body of a plain one."""
+
+    def __init__(self, is_streamed: bool) -> None:
+        self.is_streamed = is_streamed
+        self.buffer = b""
+        self.last_usage: dict[str, Any] = {}
+
+    def feed(self, chunk: bytes) -> None:
+        if not self.is_streamed:
+            if len(self.buffer) < LONGEST_ANSWER_READ_FOR_USAGE_IN_BYTES:
+                self.buffer += chunk
+            return
+        self.buffer += chunk
+        *lines, self.buffer = self.buffer.split(b"\n")
+        for line in lines:
+            self._read_event_line(line.strip())
+
+    def usage(self) -> dict[str, Any]:
+        if self.is_streamed:
+            self._read_event_line(self.buffer.strip())
+        else:
+            self._read_usage(self.buffer)
+        return {key: value for key, value in self.last_usage.items() if isinstance(value, int)}
+
+    def _read_event_line(self, line: bytes) -> None:
+        if line.startswith(b"data:") and line != b"data: [DONE]":
+            self._read_usage(line.removeprefix(b"data:").strip())
+
+    def _read_usage(self, text: bytes) -> None:
+        try:
+            usage = json.loads(text).get("usage")
+        except (ValueError, AttributeError):
+            return
+        if isinstance(usage, dict):
+            self.last_usage = usage

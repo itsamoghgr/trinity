@@ -55,7 +55,11 @@ class UserService:
     # ── Who is calling ───────────────────────────────────────────────────────
 
     async def get_authenticated_user(self, token_claims: AccessTokenClaims) -> AuthenticatedUser:
-        user = await self.user_repository.get_user_by_id(token_claims.user_id)
+        return await self.get_authenticated_user_by_id(token_claims.user_id)
+
+    async def get_authenticated_user_by_id(self, user_id: uuid.UUID) -> AuthenticatedUser:
+        """The person and what they may do, checked the same way for a portal login and an API key's owner."""
+        user = await self.user_repository.get_user_by_id(user_id)
         if user is None:
             raise PermissionDeniedError("There is no Trinity account for this login.")
         if user.status == UserStatus.DISABLED:

@@ -29,6 +29,7 @@ class AuditTargetType(StrEnum):
     INSTANCE = "instance"
     SYSTEM_SETTINGS = "system_settings"
     LANGUAGE_MODEL = "language_model"
+    API_KEY = "api_key"
 
 
 class AuditAction(StrEnum):
@@ -94,6 +95,9 @@ class AuditAction(StrEnum):
     # failed, engine_stopped); no actor when Trinity did it.
     LANGUAGE_MODEL_LOADED = "language_model.loaded"
     LANGUAGE_MODEL_UNLOADED = "language_model.unloaded"
+    # details hold the owner's email and the key's expiry; revoked by someone else: details say whose it was.
+    API_KEY_CREATED = "api_key.created"
+    API_KEY_REVOKED = "api_key.revoked"
 
 
 class AuditLogEntryResponse(BaseModel):

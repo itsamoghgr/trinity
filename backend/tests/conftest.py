@@ -19,12 +19,14 @@ Create the database once with:
 """
 
 import base64
+import json as json_module
 import os
 import struct
 import subprocess
 import sys
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -75,7 +77,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine  # noqa: E4
 from sqlalchemy.pool import NullPool  # noqa: E402
 
 from app.core.configuration import get_settings  # noqa: E402
-from app.core.database import get_database_session  # noqa: E402
+from app.core.database import get_database_session, get_session_factory  # noqa: E402
 from app.core.errors import ExternalServiceError  # noqa: E402
 from app.main import app  # noqa: E402
 from app.modules.audit_logs.dependencies import get_audit_log_repository, get_audit_log_service  # noqa: E402
@@ -95,6 +97,7 @@ from app.modules.language_models.repository import LanguageModelRepository  # no
 from app.modules.nodes.dependencies import get_node_repository, get_node_service  # noqa: E402
 from app.modules.nodes.models import Node  # noqa: E402
 from app.modules.nodes.repository import NodeRepository  # noqa: E402
+from app.modules.nodes.schemas import InferenceEngineAnswer  # noqa: E402
 from app.modules.nodes.service import NodeService  # noqa: E402
 from app.modules.roles.dependencies import get_role_repository, get_role_service  # noqa: E402
 from app.modules.roles.models import Role  # noqa: E402
@@ -161,6 +164,12 @@ class FakeExo:
         self.instances: dict[str, dict[str, Any]] = {}
         self.runners: dict[str, dict[str, Any]] = {}
         self.requests: list[tuple[str, str]] = []
+        # How a new instance goes: "ready" at once, "loading" until make_ready, or "failing" at the first look.
+        self.new_instances_become = "loading"
+        # Chat requests as exo received them; the answer's status (exo's errors) and text.
+        self.chat_requests: list[dict[str, Any]] = []
+        self.chat_status_code = 200
+        self.chat_answer = "Hello from exo"
 
     def handle(self, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
         route, _, query_text = path.partition("?")
@@ -173,12 +182,45 @@ class FakeExo:
             self.instances[body["instanceId"]] = json["instance"]
             for runner_id in body["shardAssignments"]["nodeToRunner"].values():
                 self.runners[runner_id] = {"RunnerLoading": {"layersLoaded": 3, "totalLayers": 36}}
+            if self.new_instances_become == "ready":
+                self.make_ready(body["instanceId"])
+            elif self.new_instances_become == "failing":
+                self.make_fail(body["instanceId"])
             return {"message": "Command received."}
         if method == "DELETE" and route.startswith("instance/"):
             return {} if self.drop(route.removeprefix("instance/")) else None
         if method == "GET" and route == "state":
             return {"instances": self.instances, "runners": self.runners}
         return None
+
+    def chat(self, request: dict[str, Any]) -> tuple[int, str, list[bytes]]:
+        """exo's /v1/chat/completions: (status, content type, the body in pieces)."""
+        self.chat_requests.append(request)
+        model = request.get("model")
+        if self.chat_status_code != 200:
+            return self.chat_status_code, "application/json", [b'{"detail": "Something broke in exo"}']
+        loaded_models = {
+            next(iter(instance.values()))["shardAssignments"]["modelId"] for instance in self.instances.values()
+        }
+        if model not in loaded_models:
+            return 404, "application/json", [f'{{"detail": "No instance found for model {model}"}}'.encode()]
+        usage = {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
+        if not request.get("stream"):
+            answer = {
+                "id": "chatcmpl-1",
+                "object": "chat.completion",
+                "model": model,
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": self.chat_answer}}],
+                "usage": usage,
+            }
+            text = json_module.dumps(answer).encode()
+            return 200, "application/json", [text[:10], text[10:]]
+        events = [{"choices": [{"index": 0, "delta": {"content": word + " "}}]} for word in self.chat_answer.split()]
+        events.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage})
+        body = b"".join(b"data: " + json_module.dumps(event).encode() + b"\n\n" for event in events)
+        body += b"data: [DONE]\n\n"
+        # Cut in odd places, as a network would.
+        return 200, "text/event-stream", [body[index : index + 37] for index in range(0, len(body), 37)]
 
     def _previews(self, model_id: str, exo_node_ids: list[str]) -> list[dict[str, Any]]:
         groups = [[node_id] for node_id in exo_node_ids] + [
@@ -294,6 +336,17 @@ class FakeNodeAgentRepository(NodeRepository):
         super().__init__(database_session)
         self.fake_node_agent = fake_node_agent
 
+    async def stream_from_inference_engine(
+        self, node: Node, path: str, json: dict[str, Any]
+    ) -> InferenceEngineAnswer:
+        status_code, content_type, pieces = self.fake_node_agent.exo.chat(json)
+
+        async def body() -> AsyncIterator[bytes]:
+            for piece in pieces:
+                yield piece
+
+        return InferenceEngineAnswer(status_code=status_code, content_type=content_type, body=body())
+
     async def _send_to_agent(
         self,
         node: Node,
@@ -398,6 +451,17 @@ def migrated_test_database() -> None:
     )
 
 
+def sessions_sharing(database_session: AsyncSession) -> Callable[[], Any]:
+    """Stands in for get_session_factory: the "separate" sessions are the test's own session, so what they
+    save is rolled back with the rest. Closing them does not close the test's session."""
+
+    @asynccontextmanager
+    async def open_session() -> AsyncIterator[AsyncSession]:
+        yield database_session
+
+    return open_session
+
+
 @pytest.fixture
 async def database_session() -> AsyncIterator[AsyncSession]:
     """One session per test, inside a transaction that is rolled back afterwards.
@@ -472,6 +536,7 @@ async def client(
             raise
 
     app.dependency_overrides[get_database_session] = use_test_database_session
+    app.dependency_overrides[get_session_factory] = lambda: sessions_sharing(database_session)
     app.dependency_overrides[get_auth_repository] = lambda: fake_auth_repository
     app.dependency_overrides[get_node_repository] = lambda: FakeNodeAgentRepository(database_session, fake_node_agent)
     app.dependency_overrides[get_language_model_repository] = lambda: FakeHuggingFaceRepository(
@@ -708,7 +773,7 @@ def background_inference_service(
         audit_log_service,
     )
     return get_inference_service(
-        get_inference_repository(database_session),
+        get_inference_repository(database_session, sessions_sharing(database_session)),
         language_model_service,
         node_service,
         system_settings_service,

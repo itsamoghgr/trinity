@@ -14,6 +14,12 @@
 		reverse_proxy backend:8000
 	}
 
+	# The language model gateway, OpenAI-compatible (also FastAPI): tools use <site>/v1 as their base URL.
+	# Streamed answers are passed on as they arrive; Caddy does that by itself for text/event-stream.
+	handle /v1/* {
+		reverse_proxy backend:8000
+	}
+
 	# Everything else is the Next.js portal.
 	handle {
 		reverse_proxy frontend:3000

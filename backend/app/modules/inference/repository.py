@@ -1,21 +1,23 @@
-"""Database queries for the language models loaded on the Macs. Only InferenceService uses this repository.
+"""Database queries for the language models loaded on the Macs and the requests to them. Only InferenceService
+uses this repository.
 
 exo itself is reached through the nodes service (each Mac's node-agent), not from here.
 """
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.errors import ConflictError
-from app.modules.inference.models import LanguageModelLoad
+from app.modules.inference.models import LanguageModelLoad, LanguageModelRequest
 
 
 class InferenceRepository:
-    def __init__(self, database_session: AsyncSession) -> None:
+    def __init__(self, database_session: AsyncSession, session_factory: async_sessionmaker[AsyncSession]) -> None:
         self.database_session = database_session
+        self.session_factory = session_factory
 
     async def list_loads(self) -> list[LanguageModelLoad]:
         return list(
@@ -31,12 +33,28 @@ class InferenceRepository:
         )
 
     async def get_load_for_update(self, load_id: uuid.UUID) -> LanguageModelLoad | None:
-        return await self.database_session.get(LanguageModelLoad, load_id, with_for_update=True)
+        return await self.database_session.get(
+            LanguageModelLoad, load_id, with_for_update=True, populate_existing=True
+        )
 
     async def find_load_of_model(self, language_model_id: uuid.UUID) -> LanguageModelLoad | None:
         return await self.database_session.scalar(
-            select(LanguageModelLoad).where(LanguageModelLoad.language_model_id == language_model_id)
+            select(LanguageModelLoad)
+            .where(LanguageModelLoad.language_model_id == language_model_id)
+            .execution_options(populate_existing=True)
         )
+
+    async def lock_model_for_loading(self, language_model_id: uuid.UUID) -> None:
+        """Until the transaction ends, nobody else can start loading this model: two requests for an unloaded
+        model load it once, and the second finds the first one's load."""
+        await self.database_session.execute(
+            select(func.pg_advisory_xact_lock(func.hashtextextended(str(language_model_id), 0)))
+        )
+
+    async def commit(self) -> None:
+        """Ends the request's transaction early. Only for the gateway, which then waits for minutes: a load it
+        started must be visible to everyone, and the Macs' rows unlocked, while it waits."""
+        await self.database_session.commit()
 
     async def add_load(self, load: LanguageModelLoad) -> LanguageModelLoad:
         self.database_session.add(load)
@@ -53,3 +71,9 @@ class InferenceRepository:
     async def delete_load(self, load: LanguageModelLoad) -> None:
         await self.database_session.delete(load)
         await self.database_session.flush()
+
+    async def record_request(self, language_model_request: LanguageModelRequest) -> None:
+        """In a session of its own: a streamed answer ends after the request's own session has closed."""
+        async with self.session_factory() as session:
+            session.add(language_model_request)
+            await session.commit()

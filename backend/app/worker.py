@@ -188,7 +188,7 @@ def build_inference_service(database_session: AsyncSession) -> InferenceService:
         audit_log_service,
     )
     return get_inference_service(
-        get_inference_repository(database_session),
+        get_inference_repository(database_session, background_session_factory),
         language_model_service,
         node_service,
         system_settings_service,

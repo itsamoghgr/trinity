@@ -5,6 +5,7 @@ to the auth module: an outside data source reached over HTTP.
 """
 
 import uuid
+from collections.abc import AsyncIterator
 from typing import Any
 from urllib.parse import urlencode
 
@@ -16,8 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import ConflictError, ExternalServiceError
 from app.core.logging import REQUEST_ID_HEADER, get_request_id
 from app.modules.nodes.models import Node, NodeJoinCode
+from app.modules.nodes.schemas import InferenceEngineAnswer
 
 AGENT_REQUEST_TIMEOUT_IN_SECONDS = 30
+# A long answer from a big model streams for many minutes; only connecting must be quick.
+STREAMED_ANSWER_TIMEOUT = httpx.Timeout(connect=10, read=15 * 60, write=60, pool=10)
 
 
 class NodeRepository:
@@ -104,6 +108,37 @@ class NodeRepository:
         exo_path = f"/inference-engine/exo/{path.lstrip('/')}{query_text}"
         return await self._send_to_agent(node, method, exo_path, json=json)
 
+    async def stream_from_inference_engine(
+        self, node: Node, path: str, json: dict[str, Any]
+    ) -> InferenceEngineAnswer:
+        """POSTs to exo on that Mac and hands back its answer as it streams. Raises ExternalServiceError when
+        the node-agent cannot be reached; exo's own errors come back as they are, with their status."""
+        client = httpx.AsyncClient(base_url=node.agent_url, timeout=STREAMED_ANSWER_TIMEOUT)
+        request = client.build_request(
+            "POST", f"/inference-engine/exo/{path.lstrip('/')}", json=json, headers=self._agent_headers(node)
+        )
+        try:
+            response = await client.send(request, stream=True)
+        except httpx.HTTPError as error:
+            await client.aclose()
+            raise ExternalServiceError(f"Could not reach the node-agent on {node.name}: {error}") from error
+
+        async def body() -> AsyncIterator[bytes]:
+            try:
+                async for chunk in response.aiter_raw():
+                    yield chunk
+            except httpx.HTTPError as error:
+                raise ExternalServiceError(f"The answer from {node.name} broke off: {error}") from error
+            finally:
+                await response.aclose()
+                await client.aclose()
+
+        return InferenceEngineAnswer(
+            status_code=response.status_code,
+            content_type=response.headers.get("content-type", "application/json"),
+            body=body(),
+        )
+
     async def get_virtual_machine(self, node: Node, virtual_machine_name: str) -> dict[str, Any] | None:
         response = await self._send_to_agent(node, "GET", f"/vms/{virtual_machine_name}", missing_is_fine=True)
         return response or None
@@ -116,11 +151,7 @@ class NodeRepository:
         json: dict[str, Any] | None = None,
         missing_is_fine: bool = False,
     ) -> dict[str, Any]:
-        headers = {"Authorization": f"Bearer {node.agent_token}"}
-        # So the node-agent's log lines for this call carry the same request id as the backend's.
-        request_id = get_request_id()
-        if request_id:
-            headers[REQUEST_ID_HEADER] = request_id
+        headers = self._agent_headers(node)
         try:
             async with httpx.AsyncClient(
                 base_url=node.agent_url, timeout=AGENT_REQUEST_TIMEOUT_IN_SECONDS
@@ -136,3 +167,12 @@ class NodeRepository:
                 f"The node-agent on {node.name} refused the request ({response.status_code}): {response.text}"
             )
         return response.json() if response.content else {}
+
+    @staticmethod
+    def _agent_headers(node: Node) -> dict[str, str]:
+        headers = {"Authorization": f"Bearer {node.agent_token}"}
+        # So the node-agent's log lines for this call carry the same request id as the backend's.
+        request_id = get_request_id()
+        if request_id:
+            headers[REQUEST_ID_HEADER] = request_id
+        return headers

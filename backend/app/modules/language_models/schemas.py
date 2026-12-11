@@ -87,6 +87,7 @@ class LanguageModelSummary(BaseModel):
     hugging_face_repository: str
     revision: str
     estimated_memory_in_gigabytes: int
+    created_at: datetime
 
 
 # ── Messages between the backend and a node-agent ────────────────────────────

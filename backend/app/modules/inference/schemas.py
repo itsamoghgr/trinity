@@ -1,10 +1,14 @@
 """Request and response shapes for the language models loaded on the Macs."""
 
 import uuid
+from collections.abc import AsyncIterator
+from dataclasses import dataclass
 from datetime import datetime
 from enum import StrEnum
 
 from pydantic import BaseModel
+
+from app.modules.users.schemas import AuthenticatedUser
 
 
 class LoadState(StrEnum):
@@ -48,3 +52,26 @@ class LanguageModelLoadResponse(BaseModel):
     loaded_by_full_name: str | None
     loaded_at: datetime
     last_used_at: datetime
+
+
+class RequestOutcome(StrEnum):
+    ANSWERED = "answered"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class GatewayCaller(BaseModel):
+    """Who sent a gateway request: a person, with an API key or logged in to the portal."""
+
+    user: AuthenticatedUser
+    # None when logged in to the portal.
+    api_key_id: uuid.UUID | None = None
+
+
+@dataclass
+class GatewayAnswer:
+    """What the gateway sends back: exo's answer as it streams."""
+
+    status_code: int
+    content_type: str
+    body: AsyncIterator[bytes]

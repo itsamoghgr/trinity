@@ -26,6 +26,7 @@ from app.modules.nodes.schemas import (
     BackupCopySettingsRequest,
     CapacityRequest,
     HeartbeatRequest,
+    InferenceEngineAnswer,
     InferenceEngineState,
     InferenceEngineStatus,
     InstanceNetwork,
@@ -383,6 +384,13 @@ class NodeService:
         """Sends a request to exo on that Mac, through its node-agent (exo's own API has no login)."""
         node = await self._get_node_or_raise(node_id)
         return await self.node_repository.ask_inference_engine(node, method, path, query or [], json)
+
+    async def stream_from_inference_engine(
+        self, node_id: uuid.UUID, path: str, json: dict[str, Any]
+    ) -> InferenceEngineAnswer:
+        """A request to exo on that Mac whose answer streams back (the language model gateway's chats)."""
+        node = await self._get_node_or_raise(node_id)
+        return await self.node_repository.stream_from_inference_engine(node, path, json)
 
     async def sign_for_node(self, node_id: uuid.UUID, message: str) -> str:
         """A signature only that Mac's node-agent can check (with its agent token), for example a ticket that
