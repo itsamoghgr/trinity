@@ -5,7 +5,6 @@ import { usePathname } from "next/navigation"
 import {
   InfoIcon,
   KeyRoundIcon,
-  KeySquareIcon,
   PaletteIcon,
   ShieldIcon,
   SlidersHorizontalIcon,
@@ -23,7 +22,6 @@ type SettingsTab = { title: string; href: string; icon: LucideIcon; permissionKe
 const SETTINGS_TABS: SettingsTab[] = [
   { title: "Profile", href: "/settings/profile", icon: UserIcon },
   { title: "SSH keys", href: "/settings/ssh-keys", icon: KeyRoundIcon },
-  { title: "API keys", href: "/settings/api-keys", icon: KeySquareIcon, permissionKey: "language_models.use" },
   { title: "Security", href: "/settings/security", icon: ShieldIcon },
   { title: "Appearance", href: "/settings/appearance", icon: PaletteIcon },
   { title: "System", href: "/settings/system", icon: SlidersHorizontalIcon, permissionKey: "language_models.manage" },

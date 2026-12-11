@@ -3,8 +3,8 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
-  ActivityIcon,
   BrainCircuitIcon,
+  CodeIcon,
   HouseIcon,
   InboxIcon,
   MessagesSquareIcon,
@@ -59,9 +59,9 @@ const NAVIGATION_ITEMS: MainNavigationItem[] = [
     anyOfPermissionKeys: ["language_models.use", "language_models.add", "language_models.manage"],
   },
   {
-    title: "Usage",
-    href: "/usage",
-    icon: ActivityIcon,
+    title: "API",
+    href: "/developer",
+    icon: CodeIcon,
     anyOfPermissionKeys: ["language_models.use", "language_models.manage"],
   },
   { title: "Settings", href: "/settings", icon: SettingsIcon },

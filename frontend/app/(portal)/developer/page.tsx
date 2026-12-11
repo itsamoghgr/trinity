@@ -1,14 +1,14 @@
 import type { Metadata } from "next"
 
-import { ApiKeyTable } from "@/features/api-keys/components/api-key-table"
+import { GetStartedCard } from "@/features/api-keys/components/get-started-card"
 import { RequirePermission } from "@/features/profile/components/require-permission"
 
-export const metadata: Metadata = { title: "API keys" }
+export const metadata: Metadata = { title: "API" }
 
-export default function ApiKeysSettingsPage() {
+export default function DeveloperPage() {
   return (
     <RequirePermission permissionKey="language_models.use">
-      <ApiKeyTable />
+      <GetStartedCard />
     </RequirePermission>
   )
 }
