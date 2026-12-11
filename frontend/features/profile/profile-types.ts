@@ -19,6 +19,8 @@ export type PermissionKey =
   | "language_models.use"
   | "language_models.add"
   | "language_models.manage"
+  | "mac_accounts.use"
+  | "mac_accounts.manage"
 
 export type MyProfile = {
   id: string

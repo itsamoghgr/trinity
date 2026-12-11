@@ -30,6 +30,8 @@ class AuditTargetType(StrEnum):
     SYSTEM_SETTINGS = "system_settings"
     LANGUAGE_MODEL = "language_model"
     API_KEY = "api_key"
+    MAC_ACCOUNT = "mac_account"
+    MAC_ACCESS_REQUEST = "mac_access_request"
 
 
 class AuditAction(StrEnum):
@@ -84,6 +86,17 @@ class AuditAction(StrEnum):
     INSTANCE_AUTOMATICALLY_FAILED = "instance.automatically_failed"
     # An admin removed a Mac that stopped reporting for good; its instances went with it.
     INSTANCE_REMOVED_WITH_MAC = "instance.removed_with_mac"
+
+    # A person got their own account on the Macs (mac_accounts.use); details hold its macOS username.
+    MAC_ACCOUNT_CREATED = "mac_account.created"
+    # Someone with mac_accounts.manage took a person's access away; the account is locked on every Mac.
+    MAC_ACCOUNT_ACCESS_TAKEN_AWAY = "mac_account.access_taken_away"
+    # Someone with mac_accounts.manage asked for a locked account's files to be deleted now, not after 30 days.
+    MAC_ACCOUNT_FILES_DELETION_REQUESTED = "mac_account.files_deletion_requested"
+    # The actor is the person asking.
+    MAC_ACCESS_REQUEST_SUBMITTED = "mac_access_request.submitted"
+    MAC_ACCESS_REQUEST_APPROVED = "mac_access_request.approved"
+    MAC_ACCESS_REQUEST_REJECTED = "mac_access_request.rejected"
 
     # Details hold each changed setting's old and new value; target_id is empty.
     SYSTEM_SETTINGS_CHANGED = "system_settings.changed"

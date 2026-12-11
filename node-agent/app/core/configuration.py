@@ -57,6 +57,11 @@ class Settings(BaseSettings):
     hugging_face_url: str = "https://huggingface.co"
     # exo's API on this Mac. It has no login: only the node-agent talks to it, on localhost.
     inference_engine_url: str = "http://127.0.0.1:52415"
+    # People's own accounts on this Mac: the root-owned helper setup-mac.sh installs, which this user may run
+    # with sudo (and nothing else). Only changed for testing.
+    mac_accounts_command: list[str] = ["/usr/bin/sudo", "-n", "/usr/local/libexec/trinity-mac-accounts"]
+    # How often the node-agent asks the backend which accounts this Mac should have, and reports.
+    mac_accounts_interval_in_seconds: int = 30
     # The launchctl program. Only changed for testing.
     launchctl_command: str = "launchctl"
     # json: one JSON object per line, as the backend writes. console: readable coloured lines, for development.

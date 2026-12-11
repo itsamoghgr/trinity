@@ -14,6 +14,7 @@ from app.modules.inference.router import gateway_router
 from app.modules.inference.router import router as inference_router
 from app.modules.instances.router import router as instances_router
 from app.modules.language_models.router import router as language_models_router
+from app.modules.mac_accounts.router import router as mac_accounts_router
 from app.modules.nodes.router import router as nodes_router
 from app.modules.roles.router import router as roles_router
 from app.modules.ssh_keys.router import router as ssh_keys_router
@@ -46,6 +47,7 @@ app.include_router(inference_router)
 app.include_router(api_keys_router)
 app.include_router(gateway_router)
 app.include_router(conversations_router)
+app.include_router(mac_accounts_router)
 
 
 @app.get("/api/health", tags=["health"])

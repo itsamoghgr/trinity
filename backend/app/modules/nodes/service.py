@@ -290,6 +290,11 @@ class NodeService:
             ],
         )
 
+    async def list_own_usernames_of_macs(self) -> set[str]:
+        """The macOS users the Macs run Trinity as (setup-mac.sh reports them), so people's own accounts on
+        the Macs never take one of their names."""
+        return {node.backup_copy_username for node in await self.node_repository.list_nodes() if node.backup_copy_username}
+
     async def authenticate_agent(self, node_id: uuid.UUID, agent_token: str | None) -> NodeResponse:
         """For requests a Mac makes with its agent token instead of a user login."""
         return self._to_response(await self._get_node_with_agent_token(node_id, agent_token))

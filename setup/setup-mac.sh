@@ -9,7 +9,8 @@
 #                              installs the node-agent (which creates the instances' VMs) and, when
 #                              instances are private, the trinity-jump account that ssh passes through.
 #                              Also installs exo, which runs language models once they are switched
-#                              on for the Mac in the portal (Admin › Macs).
+#                              on for the Mac in the portal (Admin › Macs), and sets up people's own
+#                              accounts on the Mac (ssh to macOS itself), which the node-agent creates.
 #
 # Order: setup-mac-server.sh on every Mac first, then core on Mac #1, then node on Mac #2 and #3. Both are
 # safe to run again, for example to install a newer version of Trinity: a Mac that already joined keeps its place.
@@ -64,6 +65,16 @@ exo_firewall_rules="/etc/pf.anchors/trinity-exo"
 exo_firewall_anchor="com.apple/trinity-exo"
 exo_firewall_daemon="com.trinity.exo-firewall"
 gpu_memory_daemon="com.trinity.gpu-memory"
+# People's own accounts on the Mac (ssh to macOS itself, with mac_accounts.use in the portal). The node-agent
+# creates, locks and deletes them with this root-owned helper, the one program it may run with sudo. They are
+# in this group, with user ids in this range, which the helper, sshd and the firewall rule all go by.
+mac_accounts_group="trinity-mac-users"
+mac_accounts_first_user_id=2000
+mac_accounts_last_user_id=2999
+mac_accounts_helper="/usr/local/libexec/trinity-mac-accounts"
+mac_accounts_sudo_rule="/etc/sudoers.d/trinity-mac-accounts"
+mac_accounts_keys_command="/usr/local/libexec/trinity-mac-account-keys"
+mac_accounts_sshd_settings="/etc/ssh/sshd_config.d/110-trinity-mac-accounts.conf"
 # Memory the GPU may not take for models, so macOS itself always has room.
 memory_kept_for_macos_in_megabytes=8192
 
@@ -821,6 +832,7 @@ set_up_node() {
     set_up_language_models
     # "core" passes the portal address: this is Mac #1, which sends the copies.
     set_up_backup_copies "$backend_url" "$([ -n "${1:-}" ] && echo yes || echo no)"
+    set_up_mac_accounts
     # Bridged instances have their own address, so ssh reaches them directly, without the jump account.
     if [ -n "$instance_network_interface" ]; then
         remove_jump_account
@@ -845,6 +857,7 @@ print_node_summary() {
         summary_row "Instances" "private: reachable from this Mac only"
     fi
     summary_row "Language models" "exo $exo_version installed; switch on for this Mac in Admin › Macs"
+    summary_row "People's accounts" "made by the node-agent for everyone with mac_accounts.use"
     summary_row "Node-agent log" "$(short_path "$log_folder/node-agent.log")"
     summary_end
     say "Next"
@@ -1041,6 +1054,271 @@ sudo sysadminctl -deleteUser $jump_username" \
     run "Removing its ssh rules and keys command" remove_jump_files
 }
 
+# ── node: people's own accounts on the Mac (ssh to macOS itself) ────────────
+
+# Everyone with mac_accounts.use in the portal gets their own macOS account on every Mac: a standard user
+# (no admin rights, no sudo), hidden from the login window, logging in over ssh with the SSH keys they added
+# in the portal. The node-agent creates, locks and deletes the accounts itself, as the portal says; setup
+# does what needs root, once: the helper it does that with, the sudo rule, the group, and sshd's rule.
+set_up_mac_accounts() {
+    step "People's own accounts on this Mac (ssh to macOS, from the portal)"
+    note "The node-agent creates them for everyone with mac_accounts.use; their portal SSH keys log them in."
+    run "Keeping $(id -un)'s home folder private (Trinity's settings and tokens are in it)" keep_home_folder_private
+    if dscl . -read "/Groups/$mac_accounts_group" >/dev/null 2>&1; then
+        success "The $mac_accounts_group group exists"
+    else
+        run "Creating the $mac_accounts_group group" \
+            sudo dseditgroup -o create -r "Trinity: people's own accounts" "$mac_accounts_group"
+    fi
+    run "Installing the program the node-agent creates and locks accounts with" install_mac_accounts_helper
+    run "Letting the node-agent run that program (and nothing else) as root" install_mac_accounts_sudo_rule
+    run "Writing the ssh rule: these accounts log in with their portal SSH keys only" write_mac_accounts_ssh_files
+    on_failure=remove_mac_accounts_sshd_settings \
+        failure_message="The ssh rule for people's accounts did not check out, so it was removed again." \
+        run "Checking the ssh rule leaves $(id -un) as it was" mac_accounts_rules_leave_own_user_alone
+    run "Checking the node-agent may run it without a password" mac_accounts_helper_works
+    if ! exo_firewall_keeps_accounts_away; then
+        warn "This Mac's firewall does not keep people's accounts away from exo (it has no login there).
+Until it does, give mac_accounts.use only to people you would trust with exo itself."
+    fi
+    if sudo systemsetup -getremotelogin 2>/dev/null | grep "On" >/dev/null; then
+        success "Remote Login is on"
+    else
+        failure_message="Turn on Remote Login by hand: System Settings › General › Sharing › Remote Login." \
+            try "Turning on Remote Login" sudo systemsetup -setremotelogin on
+    fi
+}
+
+# The sudo rule is in place (the node-agent has no password to give), and the helper answers.
+mac_accounts_helper_works() {
+    sudo -l -U "$(id -un)" | grep -F "NOPASSWD: $mac_accounts_helper" >/dev/null \
+        || { echo "sudo does not let $(id -un) run $mac_accounts_helper without a password."; return 1; }
+    sudo "$mac_accounts_helper" list >/dev/null
+}
+
+# The other accounts on this Mac must not read Trinity's settings (the agent token is in ~/.trinity).
+keep_home_folder_private() {
+    chmod 700 "$HOME"
+    chmod 700 "$trinity_home"
+}
+
+install_mac_accounts_helper() {
+    local helper_file
+    helper_file="$(mktemp "${TMPDIR:-/tmp}/trinity-mac-accounts.XXXXXX")"
+    write_mac_accounts_helper >"$helper_file"
+    bash -n "$helper_file"
+    sudo mkdir -p "$(dirname "$mac_accounts_helper")"
+    sudo install -m 755 -o root -g wheel "$helper_file" "$mac_accounts_helper"
+    rm -f "$helper_file"
+    # When Remote Login is limited to some users, the group is let in as a whole.
+    if dscl . -read /Groups/com.apple.access_ssh >/dev/null 2>&1; then
+        sudo dseditgroup -o edit -a "$mac_accounts_group" -t group com.apple.access_ssh
+    fi
+}
+
+install_mac_accounts_sudo_rule() {
+    local rule_file
+    rule_file="$(mktemp "${TMPDIR:-/tmp}/trinity-sudo-rule.XXXXXX")"
+    printf '# Trinity (setup-mac.sh): the node-agent creates, locks and deletes people'"'"'s accounts with this one program.\n%s ALL=(root) NOPASSWD: %s\n' \
+        "$(id -un)" "$mac_accounts_helper" >"$rule_file"
+    sudo visudo -c -q -f "$rule_file"
+    sudo install -m 440 -o root -g wheel "$rule_file" "$mac_accounts_sudo_rule"
+    rm -f "$rule_file"
+}
+
+# The helper, run as root by the node-agent (sudo). Every argument is checked: it only ever touches
+# accounts in the group with a user id in the range, so the Mac's own users stay out of its reach.
+write_mac_accounts_helper() {
+    cat <<EOF
+#!/bin/bash
+# Trinity (setup-mac.sh): creates, locks, unlocks and deletes people's own accounts on this Mac.
+# The node-agent runs it with sudo, as the portal says. It only touches accounts in the $mac_accounts_group
+# group with user ids $mac_accounts_first_user_id-$mac_accounts_last_user_id: the Mac's own users are out of its reach.
+#
+#   list                        one line per account: username user_id active|locked
+#   create <username> <name>    a standard user, hidden, home folder only they can open (unlocks one that exists)
+#   unlock <username>
+#   lock <username>             no logins, and every program it runs is stopped
+#   delete <username>           the account and its home folder
+#   disk-usage <username>       the home folder's size in megabytes
+set -euo pipefail
+PATH=/usr/bin:/bin:/usr/sbin:/sbin
+group="$mac_accounts_group"
+first_user_id=$mac_accounts_first_user_id
+last_user_id=$mac_accounts_last_user_id
+EOF
+    cat <<'EOF'
+shell=/bin/zsh
+locked_shell=/usr/bin/false
+
+fail() { echo "$*" >&2; exit 1; }
+
+check_username() {
+    [[ "${1:-}" =~ ^[a-z][a-z0-9._-]{0,30}$ ]] || fail "Not a Trinity username: ${1:-}"
+}
+
+user_id_of() {
+    dscl . -read "/Users/$1" UniqueID 2>/dev/null | awk '{ print $2 }'
+}
+
+is_trinity_account() {
+    local user_id
+    user_id="$(user_id_of "$1")"
+    [[ "$user_id" =~ ^[0-9]+$ ]] && [ "$user_id" -ge "$first_user_id" ] && [ "$user_id" -le "$last_user_id" ] \
+        && dseditgroup -o checkmember -m "$1" "$group" >/dev/null 2>&1
+}
+
+check_trinity_account() {
+    check_username "$1"
+    is_trinity_account "$1" || fail "$1 is not one of Trinity's accounts on this Mac; it is left alone."
+}
+
+group_members() {
+    dscl . -read "/Groups/$group" GroupMembership 2>/dev/null | sed 's/^GroupMembership://' | tr ' ' '\n' | sed '/^$/d'
+}
+
+free_user_id() {
+    local used_user_ids user_id
+    used_user_ids="$(dscl . -list /Users UniqueID | awk '{ print $2 }')"
+    for ((user_id = first_user_id; user_id <= last_user_id; user_id++)); do
+        grep -qx "$user_id" <<<"$used_user_ids" || { echo "$user_id"; return; }
+    done
+    fail "No free user id left between $first_user_id and $last_user_id."
+}
+
+stop_programs() {
+    local user_id
+    user_id="$(user_id_of "$1")"
+    launchctl bootout "user/$user_id" >/dev/null 2>&1 || true
+    pkill -KILL -U "$user_id" >/dev/null 2>&1 || true
+}
+
+list_accounts() {
+    local username state
+    for username in $(group_members); do
+        is_trinity_account "$username" || continue
+        state=active
+        [ "$(dscl . -read "/Users/$username" UserShell 2>/dev/null | awk '{ print $2 }')" = "$locked_shell" ] && state=locked
+        echo "$username $(user_id_of "$username") $state"
+    done
+}
+
+create_account() {
+    check_username "$1"
+    local full_name="${2:-$1}" user_id
+    full_name="$(printf '%s' "$full_name" | tr -d '\n\r:' | cut -c 1-100)"
+    if id "$1" >/dev/null 2>&1; then
+        is_trinity_account "$1" || fail "An account named $1 already exists on this Mac and is not Trinity's; it is left alone."
+        unlock_account "$1"
+        return
+    fi
+    user_id="$(free_user_id)"
+    # A long random password nobody knows: ssh lets these accounts in with keys only.
+    sysadminctl -addUser "$1" -fullName "$full_name" -UID "$user_id" -shell "$shell" -home "/Users/$1" \
+        -password "$(openssl rand -hex 32)" >/dev/null 2>&1 || true
+    [ "$(user_id_of "$1")" = "$user_id" ] || fail "macOS did not create the account $1."
+    dscl . -create "/Users/$1" IsHidden 1
+    dseditgroup -o edit -a "$1" -t user "$group"
+    [ -d "/Users/$1" ] || createhomedir -c -u "$1" >/dev/null 2>&1 || true
+    [ -d "/Users/$1" ] || fail "macOS did not make the home folder of $1."
+    chown "$1" "/Users/$1"
+    chmod 700 "/Users/$1"
+}
+
+unlock_account() {
+    check_trinity_account "$1"
+    dscl . -create "/Users/$1" UserShell "$shell"
+    pwpolicy -u "$1" -enableuser >/dev/null 2>&1 || true
+}
+
+lock_account() {
+    check_trinity_account "$1"
+    dscl . -create "/Users/$1" UserShell "$locked_shell"
+    pwpolicy -u "$1" -disableuser >/dev/null 2>&1 || true
+    stop_programs "$1"
+}
+
+delete_account() {
+    check_trinity_account "$1"
+    lock_account "$1"
+    sysadminctl -deleteUser "$1" >/dev/null 2>&1 || true
+    if id "$1" >/dev/null 2>&1; then
+        fail "macOS did not delete the account $1."
+    fi
+    # sysadminctl deletes the home folder too; this is in case it did not. The name was checked above.
+    if [ -d "/Users/$1" ]; then
+        rm -rf "/Users/$1"
+    fi
+}
+
+disk_usage() {
+    check_trinity_account "$1"
+    du -sk "/Users/$1" 2>/dev/null | awk '{ print int($1 / 1024) }'
+}
+
+case "${1:-}" in
+    list) list_accounts ;;
+    create) create_account "${2:-}" "${3:-}" ;;
+    unlock) unlock_account "${2:-}" ;;
+    lock) lock_account "${2:-}" ;;
+    delete) delete_account "${2:-}" ;;
+    disk-usage) disk_usage "${2:-}" ;;
+    *) fail "Say list, create, unlock, lock, delete or disk-usage." ;;
+esac
+EOF
+}
+
+write_mac_accounts_ssh_files() {
+    # sshd runs the keys command as this user, who can read the node-agent's settings (the agent token).
+    # The token goes to curl on its standard input, never as an argument: every user on the Mac sees arguments.
+    local keys_file
+    keys_file="$(mktemp "${TMPDIR:-/tmp}/trinity-keys-command.XXXXXX")"
+    cat >"$keys_file" <<EOF
+#!/bin/bash
+# Trinity (setup-mac.sh): run by sshd when someone logs in to one of the people's accounts on this Mac.
+# Prints the SSH keys the portal allows for that account now: the person's portal keys, or nothing.
+username="\${1:-}"
+[[ "\$username" =~ ^[a-z][a-z0-9._-]{0,30}\$ ]] || exit 0
+settings="$node_agent_folder/.env"
+read_setting() { /usr/bin/sed -n "s/^\$1=//p" "\$settings"; }
+printf 'Authorization: Bearer %s\\n' "\$(read_setting AGENT_TOKEN)" \\
+    | exec /usr/bin/curl --fail --silent --show-error --max-time 5 --get --header @- \\
+        --data-urlencode "node_id=\$(read_setting NODE_ID)" --data-urlencode "username=\$username" \\
+        "\$(read_setting BACKEND_URL)/api/mac-accounts/authorized-keys"
+EOF
+    bash -n "$keys_file"
+    sudo mkdir -p "$(dirname "$mac_accounts_keys_command")"
+    # sshd only runs a keys command that root owns and nobody else can change.
+    sudo install -m 755 -o root -g wheel "$keys_file" "$mac_accounts_keys_command"
+    rm -f "$keys_file"
+
+    sudo tee "$mac_accounts_sshd_settings" >/dev/null <<EOF
+# Trinity: people's own accounts log in with the SSH keys they added in the portal, asked for at each login
+# (see $mac_accounts_keys_command). No passwords, and no keys of their own in ~/.ssh.
+Match Group $mac_accounts_group
+    AuthorizedKeysFile none
+    AuthorizedKeysCommand $mac_accounts_keys_command %u
+    AuthorizedKeysCommandUser $(id -un)
+    PasswordAuthentication no
+    KbdInteractiveAuthentication no
+    AuthenticationMethods publickey
+EOF
+    sudo chmod 644 "$mac_accounts_sshd_settings"
+}
+
+remove_mac_accounts_sshd_settings() {
+    sudo rm -f "$mac_accounts_sshd_settings"
+}
+
+# The rule must be valid, and must not change how this Mac's own user logs in.
+mac_accounts_rules_leave_own_user_alone() {
+    sudo sshd -t || { echo "sshd rejected the settings."; return 1; }
+    if sudo sshd -T -C "user=$(id -un),host=check,addr=127.0.0.1" | grep -i "^authorizedkeyscommand $mac_accounts_keys_command" >/dev/null; then
+        echo "The rule also applies to $(id -un)."
+        return 1
+    fi
+}
+
 # ── node: language models (exo) ─────────────────────────────────────────────
 
 # exo is installed on every Mac, but runs only on the Macs where language models are switched on in the
@@ -1138,19 +1416,40 @@ install_exo_firewall() {
     local interfaces rules_file daemon_plist
     interfaces="$(thunderbolt_interfaces | tr '\n' ' ')"
     rules_file="$(mktemp "${TMPDIR:-/tmp}/trinity-exo-firewall.XXXXXX")"
-    {
-        printf '# Trinity (setup-mac.sh): exo'"'"'s API has no login. Open only on this Mac and over Thunderbolt.\n'
-        printf 'pass in quick on lo0 proto tcp to any port %s\n' "$exo_api_port"
-        [ -z "${interfaces// /}" ] || printf 'pass in quick on { %s} proto tcp to any port %s\n' "$interfaces" "$exo_api_port"
-        printf 'block drop in quick proto tcp to any port %s\n' "$exo_api_port"
-    } >"$rules_file"
-    sudo pfctl -q -n -a "$exo_firewall_anchor" -f "$rules_file"
+    write_exo_firewall_rules "$interfaces" yes >"$rules_file"
+    if ! sudo pfctl -q -n -a "$exo_firewall_anchor" -f "$rules_file" 2>/dev/null; then
+        # Without the line that keeps people's own accounts away from exo, if this macOS refuses it.
+        echo "This macOS's firewall refused the rule for people's own accounts; they could reach exo directly."
+        write_exo_firewall_rules "$interfaces" no >"$rules_file"
+        sudo pfctl -q -n -a "$exo_firewall_anchor" -f "$rules_file"
+    fi
     sudo install -m 644 -o root -g wheel "$rules_file" "$exo_firewall_rules"
     rm -f "$rules_file"
 
     daemon_plist="$(launch_daemon_plist "$exo_firewall_daemon" /bin/sh -c \
         "/sbin/pfctl -s rules 2>/dev/null | /usr/bin/grep -F 'anchor \"com.apple/*\"' >/dev/null || /sbin/pfctl -q -f /etc/pf.conf; /sbin/pfctl -q -a $exo_firewall_anchor -f $exo_firewall_rules && /sbin/pfctl -q -E")"
     install_launch_daemon "$exo_firewall_daemon" "$daemon_plist"
+}
+
+# Arguments: the Thunderbolt interfaces, and whether to keep people's own accounts away from exo (yes or no).
+write_exo_firewall_rules() {
+    local interfaces="$1" with_accounts_rule="$2"
+    printf '# Trinity (setup-mac.sh): exo'"'"'s API has no login. Open only on this Mac and over Thunderbolt.\n'
+    if [ "$with_accounts_rule" = "yes" ]; then
+        # Outgoing, from the programs of people's own accounts (user ids $mac_accounts_first_user_id-$mac_accounts_last_user_id):
+        # never to exo, here or on the other Macs, so the portal's logins and records cannot be gone around.
+        printf '# People'"'"'s own accounts on this Mac never reach exo, here or on the other Macs.\n'
+        # 52413 and 52414 too: exo 1.0.71's own discovery and cluster ports.
+        printf 'block return out quick proto { tcp udp } to any port { 52413 52414 %s %s } user %s >< %s\n' \
+            "$exo_api_port" "$exo_cluster_port" "$((mac_accounts_first_user_id - 1))" "$((mac_accounts_last_user_id + 1))"
+    fi
+    printf 'pass in quick on lo0 proto tcp to any port %s\n' "$exo_api_port"
+    [ -z "${interfaces// /}" ] || printf 'pass in quick on { %s} proto tcp to any port %s\n' "$interfaces" "$exo_api_port"
+    printf 'block drop in quick proto tcp to any port %s\n' "$exo_api_port"
+}
+
+exo_firewall_keeps_accounts_away() {
+    sudo pfctl -a "$exo_firewall_anchor" -s rules 2>/dev/null | grep "block return out quick" >/dev/null
 }
 
 exo_firewall_is_on() {
@@ -1266,8 +1565,8 @@ allow_exo_through_firewall() {
 what_to_set_up=""
 for argument in "$@"; do
     case "$argument" in
-        core) what_to_set_up=core total_steps=17 ;;
-        node) what_to_set_up=node total_steps=9 ;;
+        core) what_to_set_up=core total_steps=18 ;;
+        node) what_to_set_up=node total_steps=10 ;;
     esac
 done
 case "$what_to_set_up" in

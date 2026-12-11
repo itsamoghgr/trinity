@@ -398,6 +398,53 @@ class UserService:
             )
         return await self.get_effective_permissions(user.id)
 
+    async def grant_permission(
+        self, user_id: uuid.UUID, permission_key: PermissionKey, acting_user: AuthenticatedUser
+    ) -> None:
+        """Gives one person one permission, keeping their other overrides (for example approving a request).
+        Nothing changes when they already have it. Same rules as replace_permission_overrides."""
+        current = await self.get_effective_permissions(user_id)
+        if permission_key in current.effective_permission_keys:
+            return
+        overrides = [override for override in current.overrides if override.permission_key != permission_key]
+        if permission_key not in current.role_permission_keys:
+            overrides.append(PermissionOverride(permission_key=permission_key, effect=PermissionOverrideEffect.GRANT))
+        await self.replace_permission_overrides(
+            user_id, PermissionOverridesReplaceRequest(overrides=overrides), acting_user
+        )
+
+    async def take_away_permission(
+        self, user_id: uuid.UUID, permission_key: PermissionKey, acting_user: AuthenticatedUser
+    ) -> None:
+        """Takes one permission from one person, keeping their other overrides. When their role gives it,
+        a "deny" override takes it away from them only. Admins always have every permission."""
+        user = await self._get_user_or_raise(user_id)
+        role = await self.role_service.get_role(user.role_id)
+        if role.name == ADMIN_ROLE_NAME:
+            raise ConflictError("Admins always have every permission. Give them another role first.")
+        current = await self.get_effective_permissions(user_id)
+        if permission_key not in current.effective_permission_keys:
+            return
+        overrides = [override for override in current.overrides if override.permission_key != permission_key]
+        if permission_key in current.role_permission_keys:
+            overrides.append(PermissionOverride(permission_key=permission_key, effect=PermissionOverrideEffect.DENY))
+        await self.replace_permission_overrides(
+            user_id, PermissionOverridesReplaceRequest(overrides=overrides), acting_user
+        )
+
+    async def list_active_user_ids_with_permission(self, permission_key: PermissionKey) -> set[uuid.UUID]:
+        """Everyone who is not disabled and has the permission, from their role or their own overrides.
+        Invited people who never logged in count too: their access is ready when they arrive."""
+        roles = {role.id: role for role in await self.role_service.list_roles()}
+        user_ids = set()
+        for user in await self.user_repository.list_users():
+            if user.status == UserStatus.DISABLED:
+                continue
+            overrides = await self.user_repository.list_permission_overrides(user.id)
+            if permission_key in self._calculate_effective_permission_keys(roles[user.role_id], overrides):
+                user_ids.add(user.id)
+        return user_ids
+
     # ── Rules shared by the methods above ────────────────────────────────────
 
     def _calculate_effective_permission_keys(

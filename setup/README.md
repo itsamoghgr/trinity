@@ -9,7 +9,7 @@ admin rights.
 | --- | --- | --- |
 | `setup-mac-server.sh` | every Mac, first | Turns the Mac into an always-on server: name, no sleep, start after a power failure, automatic login, Remote Login, no automatic macOS updates. Ends with what IT needs to know. |
 | `setup-mac.sh core` | Mac #1 | Creates the `trinity-core` VM with the portal, backend and database, then makes Mac #1 a node too. Ends with the portal address, the first-admin link and the join code. |
-| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances, and exo, which runs language models once they are switched on for the Mac in the portal. |
+| `setup-mac.sh node` | every other Mac | Joins Trinity with the join code and installs the node-agent, which creates the instances, and exo, which runs language models once they are switched on for the Mac in the portal. Also sets up people's own accounts on the Mac (ssh to macOS). |
 | `update.sh` | every Mac, Mac #1 first | Updates to a newer version (or back to an older one). On Mac #1 it backs up the database first. |
 | `database-backup.sh` | Mac #1 | `backup`, `list`, `restore FILE`, `schedule` (nightly at 03:00; `core` sets this up). Every backup is also copied to the other Macs. |
 | `release.sh` | the developer's computer | Makes a new version from `main` and puts it on GitHub, for `update.sh`. |
@@ -98,6 +98,34 @@ curl http://<Trinity's address>/v1/chat/completions -H "Authorization: Bearer tr
   -H "Content-Type: application/json" \
   -d '{"model": "mlx-community/Qwen3-4B-4bit", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
+
+## People's own accounts on the Macs (ssh to macOS)
+
+Everyone with the permission `mac_accounts.use` gets their own macOS account on every Mac, with the same
+username (from their email: `amogh.ramagiri@kyndryl.com` becomes `amogh.ramagiri`), for work that needs
+macOS itself: the GPU, Metal, MLX. Admins have it; others ask on the portal's **Mac access** page, and
+someone with `mac_accounts.manage` approves under **Admin › Mac accounts** (or gives the permission to a
+role, or to one person under **Users**). The node-agent creates the accounts within a minute, as the portal
+says; `setup-mac.sh node` does only what needs admin rights, once:
+
+- makes `$HOME` and `~/.trinity` of the Mac's own user readable by that user only (the agent token is there).
+- creates the group `trinity-mac-users` and lets it use Remote Login.
+- installs the helper `/usr/local/libexec/trinity-mac-accounts` (root's), and a sudo rule
+  (`/etc/sudoers.d/trinity-mac-accounts`) that lets the node-agent run that one program, nothing else. The
+  helper only touches accounts in the group with user ids 2000-2999, so the Mac's own users are out of its
+  reach. Accounts are standard users (no admin rights, no sudo), hidden from the login window, with home
+  folders only they can open.
+- adds an sshd rule (`/etc/ssh/sshd_config.d/110-trinity-mac-accounts.conf`): these accounts log in only
+  with the SSH keys the person added in the portal, which sshd asks the backend for at each login
+  (`/usr/local/libexec/trinity-mac-account-keys`). No passwords, and no keys of their own in `~/.ssh`.
+- adds a line to exo's firewall rule: programs of these accounts never reach exo's ports, here or on the
+  other Macs (exo has no login, so they would get round the portal's API keys and records).
+
+When someone loses the permission (or is disabled), their next login is refused at once, and within a
+minute their account is locked on every Mac and everything it runs is stopped. Its files stay 30 days,
+then the account is deleted with its home folder; **Admin › Mac accounts** can delete it sooner. Getting
+access again brings the same username back. Nothing reserves memory for these accounts: what they run
+shares each Mac's memory with instances and models, and the admin page shows what each one takes.
 
 ## Database backups
 

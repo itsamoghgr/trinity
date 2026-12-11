@@ -35,6 +35,8 @@ class PermissionKey(StrEnum):
     LANGUAGE_MODELS_USE = "language_models.use"
     LANGUAGE_MODELS_ADD = "language_models.add"
     LANGUAGE_MODELS_MANAGE = "language_models.manage"
+    MAC_ACCOUNTS_USE = "mac_accounts.use"
+    MAC_ACCOUNTS_MANAGE = "mac_accounts.manage"
 
 
 RoleName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=50)]

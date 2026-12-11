@@ -34,6 +34,8 @@ const PAGE_TITLES: Record<string, string> = {
   "audit-log": "Audit log",
   models: "Models",
   system: "System",
+  "mac-access": "Mac access",
+  "mac-accounts": "Mac accounts",
 }
 
 /** What one item is called when its id follows a list in the address, for example /instances/<id>. */
