@@ -22,7 +22,7 @@ export function Greeting() {
         {greetingForTimeOfDay(new Date().getHours())}
         {firstName ? `, ${firstName}` : ""}
       </h1>
-      <p className="text-sm text-muted-foreground">Here is what is happening with your instances.</p>
+      <p className="text-sm text-muted-foreground">Your instances, models and Macs at a glance.</p>
     </div>
   )
 }

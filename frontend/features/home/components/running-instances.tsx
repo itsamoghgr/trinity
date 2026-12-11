@@ -57,7 +57,13 @@ export function RunningInstances() {
             ))}
           </ul>
         </CardContent>
-      ) : null}
+      ) : (
+        <CardContent>
+          <Button asChild size="sm" variant="outline">
+            <Link href="/instances">{instances.length === 0 ? "Create an instance" : "Start one"}</Link>
+          </Button>
+        </CardContent>
+      )}
     </Card>
   )
 }
