@@ -1,10 +1,12 @@
 "use client"
 
-import { memo } from "react"
+import { memo, useState } from "react"
+import { ChevronRightIcon } from "lucide-react"
 import ReactMarkdown, { type Components } from "react-markdown"
 import remarkGfm from "remark-gfm"
 
 import { CopyButton } from "@/components/shared/copy-button"
+import { formatDuration } from "@/features/inference/inference-hooks"
 import { cn } from "@/lib/utils"
 
 /** Markdown in answers, styled to sit in the portal: no headings bigger than the page's own. */
@@ -61,6 +63,14 @@ type ChatMessageProps = {
   isStreaming?: boolean
   /** The answer was stopped or broke off. */
   isIncomplete?: boolean
+  /** Under an answer: how fast it came and how long it was. */
+  statistics?: React.ReactNode
+  /** What the model thought before answering (models such as Qwen3), folded away above the answer. */
+  reasoning?: string | null
+  /** The model is still thinking: the thinking shows open, and folds away once the answer starts. */
+  isThinking?: boolean
+  /** How long it thought, once known. */
+  thinkingDurationInMilliseconds?: number | null
 }
 
 /** My messages sit on the right in a red-tinted bubble; answers are plain text across the column, with
@@ -70,6 +80,10 @@ export const ChatMessage = memo(function ChatMessage({
   content,
   isStreaming = false,
   isIncomplete = false,
+  statistics,
+  reasoning = null,
+  isThinking = false,
+  thinkingDurationInMilliseconds = null,
 }: ChatMessageProps) {
   if (role === "user") {
     return (
@@ -81,17 +95,71 @@ export const ChatMessage = memo(function ChatMessage({
     )
   }
   return (
-    <div className={cn("group/answer leading-relaxed break-words", isStreaming && "streaming-answer")}>
-      <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
-        {content}
-      </ReactMarkdown>
-      {isIncomplete ? (
-        <p className="mt-2 text-xs text-muted-foreground">Stopped before the end.</p>
-      ) : !isStreaming && content ? (
-        <div className="mt-1 opacity-0 transition-opacity group-hover/answer:opacity-100 focus-within:opacity-100">
-          <CopyButton text={content} label="answer" />
+    <div className="group/answer leading-relaxed break-words">
+      {reasoning ? (
+        <Thinking reasoning={reasoning} isThinking={isThinking} durationInMilliseconds={thinkingDurationInMilliseconds} />
+      ) : null}
+      {content ? (
+        <div className={cn(isStreaming && !isThinking && "streaming-answer")}>
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={MARKDOWN_COMPONENTS}>
+            {content}
+          </ReactMarkdown>
         </div>
       ) : null}
+      <div className="mt-2 flex min-h-7 flex-wrap items-center gap-x-3 gap-y-1">
+        {isIncomplete ? <p className="text-xs text-muted-foreground">Stopped before the end.</p> : null}
+        {statistics}
+        {!isStreaming && content ? (
+          <div className="opacity-0 transition-opacity group-hover/answer:opacity-100 focus-within:opacity-100">
+            <CopyButton text={content} label="answer" />
+          </div>
+        ) : null}
+      </div>
     </div>
   )
 })
+
+/** The model's thinking: open while it thinks, so the wait shows what is happening, then folded away to
+ * "Thought for 5.8 s" once the answer starts. Whoever opens or closes it by hand keeps it that way. */
+function Thinking({
+  reasoning,
+  isThinking,
+  durationInMilliseconds,
+}: {
+  reasoning: string
+  isThinking: boolean
+  durationInMilliseconds: number | null
+}) {
+  const [openedByHand, setOpenedByHand] = useState<boolean | null>(null)
+  const isOpen = openedByHand ?? isThinking
+
+  return (
+    <details
+      open={isOpen}
+      onToggle={(event) => {
+        // Also fires when isThinking changes the open attribute: only a change by hand is kept.
+        if (event.currentTarget.open !== isOpen) {
+          setOpenedByHand(event.currentTarget.open)
+        }
+      }}
+      className="group/thinking mb-3"
+    >
+      <summary className="flex w-fit cursor-pointer list-none items-center gap-1.5 rounded-md text-sm text-muted-foreground select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none [&::-webkit-details-marker]:hidden">
+        <ChevronRightIcon className="size-3.5 transition-transform group-open/thinking:rotate-90" aria-hidden />
+        {isThinking ? (
+          <span className="flex items-center gap-2">
+            Thinking
+            <span className="size-1.5 animate-pulse rounded-full bg-primary" aria-hidden />
+          </span>
+        ) : durationInMilliseconds !== null ? (
+          `Thought for ${formatDuration(durationInMilliseconds)}`
+        ) : (
+          "Thought first"
+        )}
+      </summary>
+      <div className="mt-2 max-h-72 overflow-y-auto border-l-2 border-primary/25 pl-3 text-sm leading-relaxed whitespace-pre-wrap text-muted-foreground">
+        {reasoning}
+      </div>
+    </details>
+  )
+}

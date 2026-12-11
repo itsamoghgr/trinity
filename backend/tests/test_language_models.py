@@ -204,6 +204,45 @@ async def test_adding_a_model_puts_it_in_the_library_pinned_to_its_revision(clie
     assert [language_model["hugging_face_repository"] for language_model in library] == [REPOSITORY]
 
 
+async def test_an_added_model_waits_at_once_on_every_mac_that_runs_language_models(
+    client, admin, fake_hugging_face, make_node
+):
+    await make_node(name="mac-studio-1", runs_language_models=True)
+    await make_node(name="mac-studio-2", runs_language_models=True)
+    await make_node(name="mac-studio-3")
+    fake_hugging_face.add_model()
+
+    response = await client.post(
+        LANGUAGE_MODELS_URL, json={"hugging_face_repository": REPOSITORY}, headers=authorization_headers(admin)
+    )
+
+    assert response.status_code == 201, response.text
+    copies = [(copy["node_name"], copy["state"]) for copy in response.json()["copies"]]
+    assert copies == [("mac-studio-1", "waiting"), ("mac-studio-2", "waiting")]
+
+
+async def test_one_model_is_shown_with_its_copies(client, admin, employee, fake_hugging_face, make_node):
+    await make_node(name="mac-studio-1", runs_language_models=True)
+    fake_hugging_face.add_model()
+    added = (
+        await client.post(
+            LANGUAGE_MODELS_URL, json={"hugging_face_repository": REPOSITORY}, headers=authorization_headers(admin)
+        )
+    ).json()
+
+    response = await client.get(f"{LANGUAGE_MODELS_URL}/{added['id']}", headers=authorization_headers(employee))
+
+    assert response.status_code == 200, response.text
+    shown = response.json()
+    assert (shown["hugging_face_repository"], shown["added_by_full_name"]) == (REPOSITORY, admin.full_name)
+    assert [copy["node_name"] for copy in shown["copies"]] == ["mac-studio-1"]
+    assert shown["can_be_removed_by_me"] is False
+    missing = await client.get(
+        f"{LANGUAGE_MODELS_URL}/01a26690-a5d3-7eb5-b9bf-08ef3bb2e948", headers=authorization_headers(employee)
+    )
+    assert missing.status_code == 404
+
+
 async def test_a_model_is_in_the_library_only_once(client, admin, fake_hugging_face):
     fake_hugging_face.add_model()
     admin_headers = authorization_headers(admin)
@@ -330,3 +369,136 @@ async def test_removing_a_model_that_does_not_exist_is_not_found(client, admin):
     )
 
     assert response.status_code == 404
+
+
+# ── Searching Hugging Face ───────────────────────────────────────────────────
+
+SEARCH_URL = f"{LANGUAGE_MODELS_URL}/search"
+
+
+def found_model(repository: str, **changes) -> dict:
+    """One model as Hugging Face's search lists it."""
+    return {
+        "id": repository,
+        "downloads": 1200,
+        "likes": 34,
+        "lastModified": "2026-08-24T17:47:52.000Z",
+        "gated": False,
+        "pipeline_tag": "text-generation",
+        "tags": ["mlx", "safetensors", "4-bit", "text-generation"],
+        **changes,
+    }
+
+
+async def test_a_search_lists_text_models_with_what_hugging_face_says_of_them(client, admin, fake_hugging_face):
+    fake_hugging_face.search_results = [
+        found_model(REPOSITORY),
+        found_model("mlx-community/FLUX-schnell", pipeline_tag="text-to-image"),
+        found_model("mlx-community/Llama-3-8B-8bit", gated="manual", tags=["mlx", "8bit"], downloads=None),
+    ]
+
+    response = await client.get(SEARCH_URL, params={"query": "  qwen3  "}, headers=authorization_headers(admin))
+
+    assert response.status_code == 200, response.text
+    assert fake_hugging_face.searches == ["qwen3"]
+    results = response.json()
+    assert [result["hugging_face_repository"] for result in results] == [REPOSITORY, "mlx-community/Llama-3-8B-8bit"]
+    assert results[0] | {"last_modified": None} == {
+        "hugging_face_repository": REPOSITORY,
+        "downloads": 1200,
+        "likes": 34,
+        "last_modified": None,
+        "quantization_bits": 4,
+        "is_gated": False,
+        "is_in_library": False,
+        "weights_size_in_bytes": None,
+        "estimated_memory_in_gigabytes": None,
+        "fit": "unknown",
+        "macs_needed": None,
+    }
+    assert results[0]["last_modified"].startswith("2026-08-24T17:47:52")
+    assert (results[1]["quantization_bits"], results[1]["is_gated"], results[1]["downloads"]) == (8, True, 0)
+
+
+async def test_a_search_marks_models_already_in_the_library(client, admin, fake_hugging_face):
+    fake_hugging_face.add_model()
+    await add_model_as(client, admin)
+    fake_hugging_face.search_results = [found_model(REPOSITORY.lower()), found_model("mlx-community/Other-4bit")]
+
+    results = (
+        await client.get(SEARCH_URL, params={"query": "qwen"}, headers=authorization_headers(admin))
+    ).json()
+
+    assert [result["is_in_library"] for result in results] == [True, False]
+
+
+async def test_a_search_needs_two_characters(client, admin, fake_hugging_face):
+    response = await client.get(SEARCH_URL, params={"query": " q "}, headers=authorization_headers(admin))
+
+    assert response.status_code == 422
+    assert fake_hugging_face.searches == []
+
+
+async def test_only_people_who_may_add_models_can_search(client, admin, make_user, fake_hugging_face):
+    model_user = await make_user_with_permissions(client, admin, make_user, "model user", ["language_models.use"])
+
+    response = await client.get(SEARCH_URL, params={"query": "qwen"}, headers=authorization_headers(model_user))
+
+    assert response.status_code == 403
+    assert fake_hugging_face.searches == []
+
+
+async def test_a_search_says_how_each_model_fits_on_the_macs_and_puts_those_that_fit_first(
+    client, admin, fake_hugging_face, make_node
+):
+    # 80 GB each for instances and models: 88 less the 8 kept for macOS.
+    await make_node(name="studio-1", total_memory_in_gigabytes=88)
+    await make_node(name="studio-2", total_memory_in_gigabytes=88)
+    # The check's estimate: weights + 10% + 2 GB for conversations.
+    fake_hugging_face.add_model("mlx-community/Too-Big-8bit", weights_size_in_bytes=200 * GIGABYTE)
+    fake_hugging_face.add_model("mlx-community/Two-Macs-4bit", weights_size_in_bytes=100 * GIGABYTE)
+    fake_hugging_face.add_model("mlx-community/Small-4bit", weights_size_in_bytes=2 * GIGABYTE)
+    # Hugging Face's search finds them most downloaded first; the last one's sizes cannot be read.
+    fake_hugging_face.search_results = [
+        found_model("mlx-community/Too-Big-8bit"),
+        found_model("mlx-community/Unknown-Size-4bit"),
+        found_model("mlx-community/Two-Macs-4bit"),
+        found_model("mlx-community/Small-4bit"),
+    ]
+
+    results = (
+        await client.get(SEARCH_URL, params={"query": "bit"}, headers=authorization_headers(admin))
+    ).json()
+
+    assert [
+        (result["hugging_face_repository"], result["fit"], result["macs_needed"], result["estimated_memory_in_gigabytes"])
+        for result in results
+    ] == [
+        ("mlx-community/Small-4bit", "one_mac", 1, 5),
+        ("mlx-community/Two-Macs-4bit", "several_macs", 2, 113),
+        ("mlx-community/Unknown-Size-4bit", "unknown", None, None),
+        ("mlx-community/Too-Big-8bit", "too_big", None, 223),
+    ]
+    assert results[0]["weights_size_in_bytes"] == 2 * GIGABYTE
+
+
+async def test_the_check_reads_whether_the_chat_template_takes_tools(client, admin, fake_hugging_face):
+    takes_tools = fake_hugging_face.add_model("mlx-community/Takes-Tools-4bit")
+    takes_tools["siblings"].append({"rfilename": "tokenizer_config.json", "size": 5000})
+    fake_hugging_face.json_files[("mlx-community/Takes-Tools-4bit", takes_tools["sha"], "tokenizer_config.json")] = {
+        "chat_template": "{% if tools %}{{ tools | tojson }}{% endif %}{% for message in messages %}...{% endfor %}"
+    }
+    no_tools = fake_hugging_face.add_model("mlx-community/No-Tools-4bit")
+    no_tools["siblings"].append({"rfilename": "chat_template.jinja", "size": 400})
+    fake_hugging_face.text_files[("mlx-community/No-Tools-4bit", no_tools["sha"], "chat_template.jinja")] = (
+        "{% for message in messages %}{% if message['role'] == 'user' %}[INST]{% else %}"
+        "{{ raise_exception('Only user, system and assistant roles are supported!') }}{% endif %}{% endfor %}"
+    )
+    fake_hugging_face.add_model("mlx-community/No-Template-4bit")
+
+    results = [
+        await check(client, admin, repository)
+        for repository in ("mlx-community/Takes-Tools-4bit", "mlx-community/No-Tools-4bit", "mlx-community/No-Template-4bit")
+    ]
+
+    assert [result["supports_tools"] for result in results] == [True, False, None]

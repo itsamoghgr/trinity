@@ -66,7 +66,10 @@ class ConversationRepository:
         """In a session of its own: the answer ends streaming after the request's own session has closed."""
         async with self.session_factory() as session:
             session.add(message)
+            # The time the answer ended (clock_timestamp), not when its transaction began (now()).
             await session.execute(
-                update(Conversation).where(Conversation.id == message.conversation_id).values(updated_at=func.now())
+                update(Conversation)
+                .where(Conversation.id == message.conversation_id)
+                .values(updated_at=func.clock_timestamp())
             )
             await session.commit()

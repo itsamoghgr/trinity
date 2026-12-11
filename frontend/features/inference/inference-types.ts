@@ -44,3 +44,25 @@ export type MacMemory = {
   language_models_in_gigabytes: number
   free_in_gigabytes: number
 }
+
+/** How fast a model answered, over some requests. Speeds are null while there is nothing to measure. */
+export type ModelSpeedTotals = {
+  requests: number
+  prompt_tokens: number
+  completion_tokens: number
+  /** Answer tokens per second, after the first token. */
+  tokens_per_second: number | null
+  /** The middle value, so one request that waited for the model to load does not skew it. */
+  median_time_to_first_token_in_milliseconds: number | null
+}
+
+/** One model's speed over the last days_covered days (7), as GET /api/inference/speed lists them. */
+export type ModelSpeedSummary = ModelSpeedTotals & { language_model_id: string; days_covered: number }
+
+/** One model's speed and use per day over the last days_covered days (30), everyone's together. */
+export type ModelSpeed = {
+  language_model_id: string
+  days_covered: number
+  totals: ModelSpeedTotals
+  by_day: (ModelSpeedTotals & { day: string })[]
+}

@@ -6,6 +6,8 @@ InferenceService.
     DELETE /api/inference/loads/{id}    unload it (language_models.manage)
     GET    /api/inference/usage?scope=  requests and tokens, last 30 days: mine, or everyone's (manage)
     GET    /api/inference/memory        each Mac's memory: macOS, instances, models, free (any permission)
+    GET    /api/inference/speed         each model's speed and requests, last 7 days, everyone's (any permission)
+    GET    /api/inference/speed/{id}    one model's speed and use per day, last 30 days, everyone's (any permission)
 
 The gateway, OpenAI-compatible, with an API key or a portal login and language_models.use. Errors come in
 OpenAI's shape ({"error": {"message": ...}}):
@@ -27,6 +29,8 @@ from app.modules.inference.schemas import (
     LanguageModelLoadRequest,
     LanguageModelLoadResponse,
     MacMemory,
+    ModelSpeedResponse,
+    ModelSpeedSummary,
     UsageResponse,
     UsageScope,
 )
@@ -80,6 +84,18 @@ async def get_usage(
 @router.get("/memory", response_model=list[MacMemory])
 async def get_memory_split(current_user: LanguageModelViewer, inference_service: InferenceServiceDependency):
     return await inference_service.get_memory_split()
+
+
+@router.get("/speed", response_model=list[ModelSpeedSummary])
+async def list_model_speeds(current_user: LanguageModelViewer, inference_service: InferenceServiceDependency):
+    return await inference_service.list_model_speeds()
+
+
+@router.get("/speed/{language_model_id}", response_model=ModelSpeedResponse)
+async def get_model_speed(
+    language_model_id: uuid.UUID, current_user: LanguageModelViewer, inference_service: InferenceServiceDependency
+):
+    return await inference_service.get_model_speed(language_model_id)
 
 
 @gateway_router.get("/models")

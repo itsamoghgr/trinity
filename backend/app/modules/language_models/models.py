@@ -36,6 +36,8 @@ class LanguageModel(CreatedAtColumn, Base):
     license: Mapped[str | None]
     # Gated models need Trinity's Hugging Face token (Settings › System) to download.
     is_gated: Mapped[bool]
+    # Whether its chat template takes tools (function calling); None until read (models added before 0023).
+    supports_tools: Mapped[bool | None]
     added_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )

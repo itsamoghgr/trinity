@@ -2,7 +2,7 @@
 
 import { CircleAlertIcon, CircleCheckIcon, LockIcon } from "lucide-react"
 
-import { describeModelDetails, describeSize } from "../language-model-hooks"
+import { describeModelDetails, describeSize, describeToolSupport } from "../language-model-hooks"
 import type { LanguageModelCheck } from "../language-model-types"
 
 /** What the check found: why a model cannot be added, or what it is and how much memory it needs. */
@@ -48,6 +48,8 @@ export function LanguageModelCheckResult({ check }: { check: LanguageModelCheck 
             </span>
           ) : null}
         </dd>
+        <dt className="text-muted-foreground">Tools</dt>
+        <dd>{describeToolSupport(check.supports_tools)}</dd>
         <dt className="text-muted-foreground">Revision</dt>
         <dd className="truncate font-mono text-xs leading-5" title={check.revision ?? undefined}>
           {check.revision?.slice(0, 12)}

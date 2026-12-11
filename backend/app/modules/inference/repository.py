@@ -8,7 +8,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, case, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
@@ -31,6 +31,18 @@ class InferenceRepository:
         return list(
             await self.database_session.scalars(
                 select(LanguageModelLoad).order_by(LanguageModelLoad.loaded_at).with_for_update()
+            )
+        )
+
+    async def list_loading_loads_for_update(self) -> list[LanguageModelLoad]:
+        """The loads exo is still reading into memory. Ones another request is checking right now are skipped,
+        so several open Models pages do not queue up behind each other."""
+        return list(
+            await self.database_session.scalars(
+                select(LanguageModelLoad)
+                .where(LanguageModelLoad.state == "loading")
+                .order_by(LanguageModelLoad.loaded_at)
+                .with_for_update(skip_locked=True)
             )
         )
 
@@ -103,4 +115,42 @@ class InferenceRepository:
         )
         if user_id is not None:
             query = query.where(LanguageModelRequest.user_id == user_id)
+        return [tuple(row) for row in await self.database_session.execute(query)]
+
+    async def sum_speed(
+        self, since: datetime, language_model_id: uuid.UUID | None, group_by: str
+    ) -> list[tuple[Any, int, int, int, int, int, int | None]]:
+        """(group, requests, prompt tokens, completion tokens, measured completion tokens, milliseconds spent
+        writing the measured answers, median time to first token) since then, everyone's requests together.
+        group_by: "model" or "day".
+
+        Measured answers are the ones the speed comes from: streamed answers that got to their first token.
+        """
+        request = LanguageModelRequest
+        is_measured = and_(
+            request.time_to_first_token_in_milliseconds.is_not(None),
+            request.completion_tokens.is_not(None),
+            request.duration_in_milliseconds > request.time_to_first_token_in_milliseconds,
+        )
+        writing_milliseconds = request.duration_in_milliseconds - request.time_to_first_token_in_milliseconds
+        group = {
+            "model": request.language_model_id,
+            "day": func.date_trunc("day", request.created_at),
+        }[group_by]
+        query = (
+            select(
+                group,
+                func.count(),
+                func.coalesce(func.sum(request.prompt_tokens), 0),
+                func.coalesce(func.sum(request.completion_tokens), 0),
+                func.coalesce(func.sum(case((is_measured, request.completion_tokens), else_=0)), 0),
+                func.coalesce(func.sum(case((is_measured, writing_milliseconds), else_=0)), 0),
+                func.percentile_disc(0.5).within_group(request.time_to_first_token_in_milliseconds),
+            )
+            .where(request.created_at >= since, request.language_model_id.is_not(None))
+            .group_by(group)
+            .order_by(group)
+        )
+        if language_model_id is not None:
+            query = query.where(request.language_model_id == language_model_id)
         return [tuple(row) for row in await self.database_session.execute(query)]

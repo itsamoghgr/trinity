@@ -126,6 +126,81 @@ async def test_a_plain_answer_has_its_tokens_recorded_too(client, employee, data
 
     [record] = await recorded_requests(database_session)
     assert (record.outcome, record.prompt_tokens, record.completion_tokens) == ("answered", 12, 4)
+    assert record.time_to_first_token_in_milliseconds is None
+
+
+async def test_a_streamed_answer_records_its_time_to_first_token(client, employee, database_session, ready_model):
+    headers = await make_api_key_headers(client, employee)
+
+    await chat(client, headers, stream=True)
+
+    [record] = await recorded_requests(database_session)
+    assert record.time_to_first_token_in_milliseconds is not None
+    assert 0 <= record.time_to_first_token_in_milliseconds <= record.duration_in_milliseconds
+
+
+async def add_measured_request(database_session, language_model, days_ago: int, first_token: int, duration: int):
+    database_session.add(
+        LanguageModelRequest(
+            language_model_id=language_model.id,
+            hugging_face_repository=language_model.hugging_face_repository,
+            outcome="answered",
+            prompt_tokens=100,
+            completion_tokens=200,
+            duration_in_milliseconds=duration,
+            time_to_first_token_in_milliseconds=first_token,
+            created_at=datetime.now(UTC) - timedelta(days=days_ago),
+        )
+    )
+    await database_session.commit()
+
+
+async def test_speed_is_answer_tokens_over_the_time_after_the_first_token(
+    client, employee, database_session, ready_model
+):
+    # 400 answer tokens in 2 + 6 = 8 seconds of writing: 50 tokens per second.
+    await add_measured_request(database_session, ready_model, 0, first_token=500, duration=2500)
+    await add_measured_request(database_session, ready_model, 1, first_token=300, duration=6300)
+    # A plain answer counts as a request and its tokens, but not towards the speed.
+    database_session.add(
+        LanguageModelRequest(
+            language_model_id=ready_model.id,
+            hugging_face_repository=REPOSITORY,
+            outcome="answered",
+            prompt_tokens=10,
+            completion_tokens=999,
+            duration_in_milliseconds=100,
+        )
+    )
+    # Older than 30 days: not counted.
+    await add_measured_request(database_session, ready_model, 40, first_token=100, duration=200)
+
+    summaries = (await client.get("/api/inference/speed", headers=authorization_headers(employee))).json()
+    details = (
+        await client.get(f"/api/inference/speed/{ready_model.id}", headers=authorization_headers(employee))
+    ).json()
+
+    [summary] = summaries
+    assert (summary["requests"], summary["completion_tokens"], summary["tokens_per_second"]) == (3, 1399, 50.0)
+    assert summary["median_time_to_first_token_in_milliseconds"] in (300, 500)
+    assert (details["totals"]["requests"], details["totals"]["tokens_per_second"]) == (3, 50.0)
+    assert [day["requests"] for day in details["by_day"]] == [1, 2]
+    assert details["by_day"][0]["tokens_per_second"] == 33.3
+
+
+async def test_a_model_never_asked_has_no_speed(client, employee, ready_model):
+    details = (
+        await client.get(f"/api/inference/speed/{ready_model.id}", headers=authorization_headers(employee))
+    ).json()
+
+    assert details["totals"] == {
+        "requests": 0,
+        "prompt_tokens": 0,
+        "completion_tokens": 0,
+        "tokens_per_second": None,
+        "median_time_to_first_token_in_milliseconds": None,
+    }
+    assert details["by_day"] == []
 
 
 async def test_the_model_name_is_matched_in_any_capitals(client, employee, ready_model, fake_node_agent):
@@ -283,3 +358,128 @@ async def test_an_error_from_exo_is_passed_on_and_recorded(
     assert response.json()["error"]["message"] == "exo: Something broke in exo"
     [record] = await recorded_requests(database_session)
     assert record.outcome == "failed"
+
+
+# ── Requests the model cannot take, and an exo that stops answering ─────────
+
+TOOL_MESSAGES = [
+    {"role": "user", "content": "What is the weather?"},
+    {"role": "assistant", "content": None, "tool_calls": [{"id": "call-1", "type": "function"}]},
+    {"role": "tool", "tool_call_id": "call-1", "content": "Sunny"},
+]
+
+
+async def test_tools_are_refused_for_a_model_whose_template_has_no_place_for_them(
+    client, employee, database_session, ready_model, fake_node_agent
+):
+    ready_model.supports_tools = False
+    await database_session.commit()
+    headers = await make_api_key_headers(client, employee)
+
+    response = await client.post(CHAT_URL, json={"model": REPOSITORY, "messages": TOOL_MESSAGES}, headers=headers)
+
+    assert response.status_code == 400
+    assert "does not support tools" in response.json()["error"]["message"]
+    # Refused before anything loaded or reached exo.
+    assert fake_node_agent.exo.chat_requests == []
+    assert await the_load(database_session) is None
+
+
+async def test_tools_reach_a_model_that_takes_them(client, employee, database_session, ready_model, fake_node_agent):
+    ready_model.supports_tools = True
+    await database_session.commit()
+    headers = await make_api_key_headers(client, employee)
+
+    response = await client.post(CHAT_URL, json={"model": REPOSITORY, "messages": TOOL_MESSAGES}, headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert [message["role"] for message in fake_node_agent.exo.chat_requests[0]["messages"]] == [
+        "user",
+        "assistant",
+        "tool",
+    ]
+
+
+async def test_tool_support_unknown_is_read_from_hugging_face_once(
+    client, employee, database_session, ready_model, fake_node_agent, fake_hugging_face
+):
+    fake_hugging_face.add_model(REPOSITORY)
+    fake_hugging_face.text_files[(REPOSITORY, ready_model.revision, "chat_template.jinja")] = (
+        "{% for message in messages %}{% if message['role'] == 'user' %}[INST]{{ message['content'] }}[/INST]"
+        "{% else %}{{ raise_exception('Only user, system and assistant roles are supported!') }}{% endif %}{% endfor %}"
+    )
+    fake_hugging_face.model_information_by_repository[REPOSITORY.lower()]["siblings"].append(
+        {"rfilename": "chat_template.jinja", "size": 300}
+    )
+    headers = await make_api_key_headers(client, employee)
+
+    response = await client.post(CHAT_URL, json={"model": REPOSITORY, "messages": TOOL_MESSAGES}, headers=headers)
+
+    assert response.status_code == 400
+    database_session.expire_all()
+    await database_session.refresh(ready_model)
+    assert ready_model.supports_tools is False
+
+
+async def test_a_developer_message_reaches_exo_as_a_system_message(client, employee, ready_model, fake_node_agent):
+    headers = await make_api_key_headers(client, employee)
+    messages = [{"role": "developer", "content": "Be brief"}, *MESSAGES]
+
+    response = await client.post(CHAT_URL, json={"model": REPOSITORY, "messages": messages}, headers=headers)
+
+    assert response.status_code == 200, response.text
+    assert fake_node_agent.exo.chat_requests[0]["messages"][0] == {"role": "system", "content": "Be brief"}
+
+
+async def test_an_unknown_role_is_refused(client, employee, ready_model, fake_node_agent):
+    headers = await make_api_key_headers(client, employee)
+    messages = [{"role": "narrator", "content": "Once upon a time"}]
+
+    response = await client.post(CHAT_URL, json={"model": REPOSITORY, "messages": messages}, headers=headers)
+
+    assert response.status_code == 400
+    assert '"narrator"' in response.json()["error"]["message"]
+    assert fake_node_agent.exo.chat_requests == []
+
+
+def error_events_of(response) -> list[str]:
+    events = [json.loads(line.removeprefix("data: ")) for line in response.text.splitlines() if line.startswith("data: {")]
+    return [event["error"]["message"] for event in events if "error" in event]
+
+
+async def test_an_answer_that_goes_silent_is_given_up_and_the_model_unloaded(
+    client, employee, database_session, ready_model, fake_node_agent, monkeypatch
+):
+    monkeypatch.setattr(inference_service_module, "LONGEST_WAIT_FOR_THE_FIRST_EVENT_IN_SECONDS", 0.2)
+    headers = await make_api_key_headers(client, employee)
+    await chat(client, headers, stream=True)
+    fake_node_agent.exo.chat_goes_wrong = "silent"
+
+    response = await chat(client, headers, stream=True)
+
+    assert response.status_code == 200
+    [message] = error_events_of(response)
+    assert "stopped answering" in message
+    assert await the_load(database_session) is None
+    assert fake_node_agent.exo.instances == {}
+    records = await recorded_requests(database_session)
+    assert [record.outcome for record in records] == ["answered", "failed"]
+    entry = await database_session.scalar(
+        select(AuditLogEntry).where(AuditLogEntry.action == "language_model.unloaded")
+    )
+    assert entry.details == {"reason": "failed"}
+
+
+async def test_an_answer_that_ends_without_a_word_is_failed_and_the_model_unloaded(
+    client, employee, database_session, ready_model, fake_node_agent
+):
+    headers = await make_api_key_headers(client, employee)
+    await chat(client, headers, stream=True)
+    fake_node_agent.exo.chat_goes_wrong = "empty"
+
+    response = await chat(client, headers, stream=True)
+
+    [message] = error_events_of(response)
+    assert "without answering" in message
+    assert await the_load(database_session) is None
+    assert [record.outcome for record in await recorded_requests(database_session)] == ["answered", "failed"]

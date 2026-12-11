@@ -4,6 +4,7 @@ Models and instances take memory from the same Macs, first come, first served; a
 anywhere is refused with "busy". Every minute the loads follow exo's state (FakeExo here).
 """
 
+import time
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select
@@ -221,6 +222,43 @@ async def test_a_mac_holding_a_model_cannot_be_removed(client, admin, database_s
 
     assert response.status_code == 409
     assert "language models loaded" in response.json()["detail"]
+
+
+async def test_the_list_of_loads_follows_a_loading_model_with_exo(
+    client, admin, database_session, make_node, fake_node_agent, monkeypatch
+):
+    from app.modules.inference.service import InferenceService
+
+    monkeypatch.setattr(InferenceService, "last_loading_check_at", 0.0)
+    language_model = await add_model(database_session)
+    await make_ready_mac(database_session, make_node, language_model, "mac-studio-1")
+    await load(client, admin, language_model)
+    exo_instance_id = next(iter(fake_node_agent.exo.instances))
+
+    loading = (await client.get(LOADS_URL, headers=authorization_headers(admin))).json()
+    assert [(row["state"], row["layers_loaded"], row["total_layers"]) for row in loading] == [("loading", 3, 36)]
+
+    fake_node_agent.exo.make_ready(exo_instance_id)
+    monkeypatch.setattr(InferenceService, "last_loading_check_at", 0.0)
+    ready = (await client.get(LOADS_URL, headers=authorization_headers(admin))).json()
+
+    assert [row["state"] for row in ready] == ["ready"]
+
+
+async def test_the_list_of_loads_asks_exo_at_most_every_two_seconds(
+    client, admin, database_session, make_node, fake_node_agent, monkeypatch
+):
+    from app.modules.inference.service import InferenceService
+
+    language_model = await add_model(database_session)
+    await make_ready_mac(database_session, make_node, language_model, "mac-studio-1")
+    await load(client, admin, language_model)
+    fake_node_agent.exo.make_ready(next(iter(fake_node_agent.exo.instances)))
+    monkeypatch.setattr(InferenceService, "last_loading_check_at", time.monotonic())
+
+    still_loading = (await client.get(LOADS_URL, headers=authorization_headers(admin))).json()
+
+    assert [row["state"] for row in still_loading] == ["loading"]
 
 
 # ── Every minute ─────────────────────────────────────────────────────────────

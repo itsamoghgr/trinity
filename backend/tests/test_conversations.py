@@ -60,6 +60,64 @@ async def test_a_message_is_answered_streamed_and_saved(client, employee, ready_
     assert fake_node_agent.exo.chat_requests[0]["stream"] is True
 
 
+async def test_an_answer_keeps_its_tokens_and_times(client, employee, ready_model):
+    headers = authorization_headers(employee)
+    conversation = await start_chat(client, headers, ready_model)
+
+    await send(client, headers, conversation["id"])
+
+    saved = (await client.get(f"{CONVERSATIONS_URL}/{conversation['id']}", headers=headers)).json()
+    question, answer = saved["messages"]
+    assert (question["completion_tokens"], question["duration_in_milliseconds"]) == (None, None)
+    assert (answer["prompt_tokens"], answer["completion_tokens"]) == (12, 4)
+    assert 0 <= answer["time_to_first_token_in_milliseconds"] <= answer["duration_in_milliseconds"]
+
+
+async def test_a_model_that_thinks_first_keeps_its_thinking_apart_from_the_answer(
+    client, employee, ready_model, fake_node_agent
+):
+    headers = authorization_headers(employee)
+    fake_node_agent.exo.chat_reasoning = "The person greets me, so I greet back."
+    conversation = await start_chat(client, headers, ready_model)
+    await send(client, headers, conversation["id"], "First")
+
+    await send(client, headers, conversation["id"], "Second")
+
+    saved = (await client.get(f"{CONVERSATIONS_URL}/{conversation['id']}", headers=headers)).json()
+    answer = saved["messages"][1]
+    assert (answer["content"], answer["reasoning"]) == ("Hello from exo", "The person greets me, so I greet back.")
+    assert answer["thinking_duration_in_milliseconds"] >= 0
+    assert answer["time_to_first_token_in_milliseconds"] <= answer["duration_in_milliseconds"]
+    # The thinking is never sent back to the model with the conversation.
+    assert fake_node_agent.exo.chat_requests[1]["messages"][1] == {"role": "assistant", "content": "Hello from exo"}
+
+
+async def test_an_answer_stopped_while_thinking_is_kept(client, employee, ready_model, fake_node_agent):
+    headers = authorization_headers(employee)
+    fake_node_agent.exo.chat_reasoning = "Let me think about this"
+    fake_node_agent.exo.chat_answer = ""
+    conversation = await start_chat(client, headers, ready_model)
+
+    await send(client, headers, conversation["id"])
+
+    saved = (await client.get(f"{CONVERSATIONS_URL}/{conversation['id']}", headers=headers)).json()
+    assert [(message["role"], message["content"], message["reasoning"]) for message in saved["messages"]] == [
+        ("user", "Say hello", None),
+        ("assistant", "", "Let me think about this"),
+    ]
+
+
+def test_tokens_per_second_count_only_the_time_after_the_first_token():
+    from app.modules.conversations.models import ConversationMessage
+    from app.modules.conversations.service import tokens_per_second
+
+    answer = ConversationMessage(completion_tokens=120, time_to_first_token_in_milliseconds=400, duration_in_milliseconds=3400)
+    unmeasured = ConversationMessage(completion_tokens=120, duration_in_milliseconds=3400)
+
+    assert tokens_per_second(answer) == 40.0
+    assert tokens_per_second(unmeasured) is None
+
+
 async def test_the_whole_conversation_is_sent_each_time(client, employee, ready_model, fake_node_agent):
     headers = authorization_headers(employee)
     conversation = await start_chat(client, headers, ready_model)

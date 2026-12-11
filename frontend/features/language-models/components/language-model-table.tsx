@@ -8,6 +8,7 @@ import { Card } from "@/components/ui/card"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Table, TableBody, TableHead, TableHeader, TableRow } from "@/components/ui/table"
+import { useModelSpeeds } from "@/features/inference/inference-hooks"
 import { useHasPermission } from "@/features/profile/profile-hooks"
 
 import { useLanguageModels } from "../language-model-hooks"
@@ -19,6 +20,7 @@ export function LanguageModelTable() {
   const canAddModels = useHasPermission("language_models.add")
   const [searchText, setSearchText] = useState("")
   const { data: languageModels, isPending, error } = useLanguageModels()
+  const { data: speeds } = useModelSpeeds()
 
   if (isPending) {
     return <Skeleton className="h-64 w-full rounded-xl" />
@@ -76,20 +78,21 @@ export function LanguageModelTable() {
           <TableHeader>
             <TableRow className="hover:bg-transparent">
               <TableHead className="pl-4">Model</TableHead>
-              <TableHead className={COLUMN_VISIBILITY.details}>Details</TableHead>
-              <TableHead>Memory</TableHead>
               <TableHead className={COLUMN_VISIBILITY.copies}>On the Macs</TableHead>
-              <TableHead>Loaded</TableHead>
-              <TableHead className={COLUMN_VISIBILITY.license}>License</TableHead>
-              <TableHead className={COLUMN_VISIBILITY.addedBy}>Added by</TableHead>
-              <TableHead className="w-10 pr-4">
+              <TableHead>Status</TableHead>
+              <TableHead className={COLUMN_VISIBILITY.speed}>Speed</TableHead>
+              <TableHead className="w-20 pr-4">
                 <span className="sr-only">Actions</span>
               </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {matchingModels.map((languageModel) => (
-              <LanguageModelRow key={languageModel.id} languageModel={languageModel} />
+              <LanguageModelRow
+                key={languageModel.id}
+                languageModel={languageModel}
+                speed={speeds?.find((speed) => speed.language_model_id === languageModel.id)}
+              />
             ))}
           </TableBody>
         </Table>

@@ -50,6 +50,10 @@ class LanguageModelRepository:
             raise ConflictError(f"{language_model.hugging_face_repository} is already in the library.") from error
         return language_model
 
+    async def save_model(self, language_model: LanguageModel) -> LanguageModel:
+        await self.database_session.flush()
+        return language_model
+
     async def delete_model(self, language_model: LanguageModel) -> None:
         await self.database_session.delete(language_model)
         await self.database_session.flush()
@@ -95,6 +99,21 @@ class LanguageModelRepository:
             f"/api/models/{hugging_face_repository}", {"blobs": "true"}, hugging_face_token
         )
 
+    async def search_hugging_face_models(
+        self, search_text: str, result_limit: int, hugging_face_token: str | None
+    ) -> list[dict[str, Any]]:
+        """MLX models whose name matches, most downloaded first, with what the search list shows of each."""
+        query = [
+            ("search", search_text),
+            ("filter", "mlx"),
+            ("sort", "downloads"),
+            ("direction", "-1"),
+            ("limit", str(result_limit)),
+            *[("expand[]", field) for field in ("downloads", "likes", "lastModified", "gated", "pipeline_tag", "tags")],
+        ]
+        results = await self._get_from_hugging_face("/api/models", query, hugging_face_token)
+        return [result for result in results or [] if isinstance(result, dict)]
+
     async def fetch_hugging_face_json_file(
         self, hugging_face_repository: str, revision: str, file_name: str, hugging_face_token: str | None
     ) -> dict[str, Any] | None:
@@ -103,9 +122,21 @@ class LanguageModelRepository:
             f"/{hugging_face_repository}/resolve/{revision}/{file_name}", {}, hugging_face_token
         )
 
+    async def fetch_hugging_face_text_file(
+        self, hugging_face_repository: str, revision: str, file_name: str, hugging_face_token: str | None
+    ) -> str | None:
+        """One text file of the model at that revision, such as chat_template.jinja. None when it is missing."""
+        return await self._get_from_hugging_face(
+            f"/{hugging_face_repository}/resolve/{revision}/{file_name}", {}, hugging_face_token, is_json=False
+        )
+
     async def _get_from_hugging_face(
-        self, path: str, query: dict[str, str], hugging_face_token: str | None
-    ) -> dict[str, Any] | None:
+        self,
+        path: str,
+        query: dict[str, str] | list[tuple[str, str]],
+        hugging_face_token: str | None,
+        is_json: bool = True,
+    ) -> Any:
         headers = {}
         if hugging_face_token:
             headers["Authorization"] = f"Bearer {hugging_face_token}"
@@ -121,6 +152,8 @@ class LanguageModelRepository:
             return None
         if not response.is_success:
             raise ExternalServiceError(f"Hugging Face refused the request ({response.status_code}). Try again later.")
+        if not is_json:
+            return response.text
         try:
             return response.json()
         except ValueError as error:

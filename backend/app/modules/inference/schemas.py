@@ -126,3 +126,35 @@ class MacMemory(BaseModel):
     instances_in_gigabytes: int
     language_models_in_gigabytes: int
     free_in_gigabytes: int
+
+
+class ModelSpeedTotals(BaseModel):
+    """How fast a model answered, over some requests. Speeds are None while there is nothing to measure."""
+
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+    # Answer tokens per second, after the first token: all answer tokens over all the time spent writing them.
+    tokens_per_second: float | None
+    # The middle value (median), so one request that waited for the model to load does not skew it.
+    median_time_to_first_token_in_milliseconds: int | None
+
+
+class ModelSpeedSummary(ModelSpeedTotals):
+    """One model's speed over the last days_covered days, for the Models page."""
+
+    language_model_id: uuid.UUID
+    days_covered: int
+
+
+class ModelSpeedByDay(ModelSpeedTotals):
+    day: date
+
+
+class ModelSpeedResponse(BaseModel):
+    """One model's speed and use over the last days_covered days, everyone's requests together."""
+
+    language_model_id: uuid.UUID
+    days_covered: int
+    totals: ModelSpeedTotals
+    by_day: list[ModelSpeedByDay]

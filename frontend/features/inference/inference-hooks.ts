@@ -7,6 +7,8 @@ import { useSession } from "@/features/session/session-hooks"
 import {
   fetchLanguageModelLoads,
   fetchMemorySplit,
+  fetchModelSpeed,
+  fetchModelSpeeds,
   fetchUsage,
   loadLanguageModel,
   unloadLanguageModel,
@@ -16,17 +18,42 @@ import type { UsageScope } from "./inference-types"
 const inferenceQueryKeys = {
   loads: ["language-model-loads"] as const,
   memory: ["language-model-memory"] as const,
+  speeds: ["language-model-speeds"] as const,
+  speed: (languageModelId: string) => ["language-model-speeds", languageModelId] as const,
   usage: (scope: UsageScope) => ["language-model-usage", scope] as const,
 }
 
-/** The loaded models. Followed every 5 seconds while one is loading, else every 30. */
+/** The loaded models. Followed every 2 seconds while one is loading (the backend asks exo how far it is
+ * each time), else every 30. */
 export function useLanguageModelLoads() {
   const session = useSession()
   return useQuery({
     queryKey: inferenceQueryKeys.loads,
     queryFn: fetchLanguageModelLoads,
     enabled: session.status === "signed-in",
-    refetchInterval: (query) => (query.state.data?.some((load) => load.state === "loading") ? 5_000 : 30_000),
+    refetchInterval: (query) => (query.state.data?.some((load) => load.state === "loading") ? 2_000 : 30_000),
+  })
+}
+
+/** Each model's speed and requests over the last 7 days, for the Models page. */
+export function useModelSpeeds() {
+  const session = useSession()
+  return useQuery({
+    queryKey: inferenceQueryKeys.speeds,
+    queryFn: fetchModelSpeeds,
+    enabled: session.status === "signed-in",
+    refetchInterval: 60_000,
+  })
+}
+
+/** One model's speed and use per day over the last 30 days, for its own page. */
+export function useModelSpeed(languageModelId: string) {
+  const session = useSession()
+  return useQuery({
+    queryKey: inferenceQueryKeys.speed(languageModelId),
+    queryFn: () => fetchModelSpeed(languageModelId),
+    enabled: session.status === "signed-in",
+    refetchInterval: 60_000,
   })
 }
 
@@ -73,6 +100,27 @@ export function useMemorySplit() {
     enabled: session.status === "signed-in",
     refetchInterval: 30_000,
   })
+}
+
+/** "42.3" tokens per second; one decimal below 100, none above. */
+export function formatTokensPerSecond(tokensPerSecond: number): string {
+  return tokensPerSecond >= 100 ? String(Math.round(tokensPerSecond)) : tokensPerSecond.toFixed(1)
+}
+
+/** "310 ms", "1.4 s", "12 s", "2 min 5 s" for a duration. */
+export function formatDuration(milliseconds: number): string {
+  if (milliseconds < 1000) {
+    return `${Math.round(milliseconds)} ms`
+  }
+  const seconds = milliseconds / 1000
+  if (seconds < 10) {
+    return `${seconds.toFixed(1)} s`
+  }
+  if (seconds < 60) {
+    return `${Math.round(seconds)} s`
+  }
+  const minutes = Math.floor(seconds / 60)
+  return `${minutes} min ${Math.round(seconds % 60)} s`
 }
 
 /** "1.2M", "34K", "812" for a number of tokens. */

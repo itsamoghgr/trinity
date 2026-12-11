@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { KeyRoundIcon, Trash2Icon } from "lucide-react"
+import { KeyRoundIcon, PlusIcon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/shared/confirm-dialog"
@@ -12,20 +12,28 @@ import { Skeleton } from "@/components/ui/skeleton"
 import { useHasPermission } from "@/features/profile/profile-hooks"
 import { cn } from "@/lib/utils"
 
-import { describeExpiry, useEveryonesApiKeys, useMyApiKeys, useRevokeApiKey } from "../api-key-hooks"
+import {
+  describeExpiry,
+  describeLastUse,
+  useEveryonesApiKeys,
+  useMyApiKeys,
+  useRevokeApiKey,
+} from "../api-key-hooks"
 import type { ApiKey } from "../api-key-types"
 import { CreateApiKeyDialog } from "./create-api-key-dialog"
 
-function describeLastUse(lastUsedAt: string | null): string {
-  return lastUsedAt === null
-    ? "Never used"
-    : `Last used ${new Date(lastUsedAt).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })}`
-}
-
-/** My API keys, and for people with language_models.manage everyone's, each with Revoke. */
+/** My API keys, and for people with language_models.manage everyone's, each with Revoke. The dialog that
+ * makes a key lives here, outside the empty state and the list: making the first key swaps one for the other,
+ * and the dialog must stay open to show the new key. */
 export function ApiKeyTable() {
   const canManage = useHasPermission("language_models.manage")
   const { data: myKeys, isPending, error } = useMyApiKeys()
+  const [isCreating, setIsCreating] = useState(false)
+  const createButton = (
+    <Button onClick={() => setIsCreating(true)}>
+      <PlusIcon /> Create API key
+    </Button>
+  )
 
   if (isPending) {
     return <Skeleton className="h-48 w-full rounded-xl" />
@@ -41,16 +49,14 @@ export function ApiKeyTable() {
           icon={KeyRoundIcon}
           title="No API keys yet"
           description="Create one to use Trinity's language models from an editor, a script or any tool made for OpenAI."
-          action={<CreateApiKeyDialog />}
+          action={createButton}
         />
       ) : (
         <Card className="gap-0 py-0">
           <CardHeader className="border-b py-4">
             <CardTitle>API keys</CardTitle>
             <CardDescription>Each key works as you, and its use counts as yours. Up to 10.</CardDescription>
-            <CardAction>
-              <CreateApiKeyDialog />
-            </CardAction>
+            <CardAction>{createButton}</CardAction>
           </CardHeader>
           <ul className="divide-y">
             {myKeys.map((apiKey) => (
@@ -60,6 +66,7 @@ export function ApiKeyTable() {
         </Card>
       )}
       {canManage ? <EveryonesKeysCard /> : null}
+      <CreateApiKeyDialog open={isCreating} onOpenChange={setIsCreating} />
     </div>
   )
 }
@@ -98,6 +105,7 @@ function ApiKeyRow({ apiKey, showsOwner = false }: { apiKey: ApiKey; showsOwner?
   const [isConfirmOpen, setIsConfirmOpen] = useState(false)
   const revokeApiKey = useRevokeApiKey()
   const expiry = describeExpiry(apiKey.expires_at)
+  const lastUse = describeLastUse(apiKey.last_used_at)
 
   function confirmRevoke() {
     revokeApiKey.mutate(apiKey.id, {
@@ -107,26 +115,33 @@ function ApiKeyRow({ apiKey, showsOwner = false }: { apiKey: ApiKey; showsOwner?
   }
 
   return (
-    <li className="flex flex-wrap items-center gap-x-6 gap-y-1 px-6 py-3.5">
-      <div className="flex min-w-0 flex-1 flex-col">
+    <li className="flex flex-wrap items-center gap-x-4 gap-y-2 px-6 py-4">
+      <div className="flex min-w-0 flex-1 flex-col gap-0.5">
         <span className="truncate font-medium">
           {apiKey.name}
           {showsOwner ? <span className="font-normal text-muted-foreground"> of {apiKey.owner_full_name}</span> : null}
         </span>
-        <code className="font-mono text-xs text-muted-foreground">{apiKey.visible_prefix}…</code>
+        <span className="text-sm text-muted-foreground">
+          <span className={cn(lastUse.hasBeenUsed && "text-foreground")}>{lastUse.text}</span>
+          <span aria-hidden> · </span>
+          <span className={cn(expiry.hasExpired && "text-destructive")}>{expiry.text}</span>
+        </span>
       </div>
-      <div className="flex flex-col text-sm sm:items-end">
-        <span className={cn(expiry.hasExpired && "text-destructive")}>{expiry.text}</span>
-        <span className="text-xs text-muted-foreground">{describeLastUse(apiKey.last_used_at)}</span>
-      </div>
+      <code
+        className="rounded-md border bg-muted/50 px-2.5 py-1 font-mono text-xs text-muted-foreground"
+        title="The start of the key, to tell keys apart. The whole key was shown only when it was made."
+      >
+        {apiKey.visible_prefix}…
+      </code>
       <Button
-        variant="ghost"
-        size="icon-sm"
+        variant="outline"
+        size="sm"
+        className="text-destructive hover:text-destructive"
         onClick={() => setIsConfirmOpen(true)}
         disabled={revokeApiKey.isPending}
         aria-label={`Revoke ${apiKey.name}`}
       >
-        <Trash2Icon />
+        Revoke
       </Button>
       <ConfirmDialog
         open={isConfirmOpen}

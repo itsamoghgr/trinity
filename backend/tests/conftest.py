@@ -18,6 +18,7 @@ Create the database once with:
     docker exec trinity-postgres-1 psql -U postgres -c "CREATE DATABASE trinity_test OWNER trinity_backend;"
 """
 
+import asyncio
 import base64
 import json as json_module
 import os
@@ -152,6 +153,10 @@ class FakeAuthRepository(AuthRepository):
         self.deleted_user_ids.append(user_id)
 
 
+# In a fake answer's pieces: wait here for good, as a stuck exo does.
+SILENCE = b"<silence>"
+
+
 class FakeExo:
     """Stands in for exo's API, which every Mac's node-agent passes requests to. One cluster for all Macs.
 
@@ -170,6 +175,11 @@ class FakeExo:
         self.chat_requests: list[dict[str, Any]] = []
         self.chat_status_code = 200
         self.chat_answer = "Hello from exo"
+        # Streamed before the answer, as models that think first (Qwen3) do; empty for one that does not.
+        self.chat_reasoning = ""
+        # How a streamed answer goes wrong: "silent" sends nothing and never ends (exo stuck on a task),
+        # "empty" ends at once without a word (exo's runner crashed); None answers normally.
+        self.chat_goes_wrong: str | None = None
 
     def handle(self, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
         route, _, query_text = path.partition("?")
@@ -205,6 +215,10 @@ class FakeExo:
         if model not in loaded_models:
             return 404, "application/json", [f'{{"detail": "No instance found for model {model}"}}'.encode()]
         usage = {"prompt_tokens": 12, "completion_tokens": 4, "total_tokens": 16}
+        if request.get("stream") and self.chat_goes_wrong == "empty":
+            return 200, "text/event-stream", []
+        if request.get("stream") and self.chat_goes_wrong == "silent":
+            return 200, "text/event-stream", [b": ping\n\n", SILENCE]
         if not request.get("stream"):
             answer = {
                 "id": "chatcmpl-1",
@@ -215,7 +229,11 @@ class FakeExo:
             }
             text = json_module.dumps(answer).encode()
             return 200, "application/json", [text[:10], text[10:]]
-        events = [{"choices": [{"index": 0, "delta": {"content": word + " "}}]} for word in self.chat_answer.split()]
+        events = [
+            {"choices": [{"index": 0, "delta": {"content": None, "reasoning_content": word + " "}}]}
+            for word in self.chat_reasoning.split()
+        ]
+        events += [{"choices": [{"index": 0, "delta": {"content": word + " "}}]} for word in self.chat_answer.split()]
         events.append({"choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}], "usage": usage})
         body = b"".join(b"data: " + json_module.dumps(event).encode() + b"\n\n" for event in events)
         body += b"data: [DONE]\n\n"
@@ -343,6 +361,8 @@ class FakeNodeAgentRepository(NodeRepository):
 
         async def body() -> AsyncIterator[bytes]:
             for piece in pieces:
+                if piece == SILENCE:
+                    await asyncio.sleep(3600)
                 yield piece
 
         return InferenceEngineAnswer(status_code=status_code, content_type=content_type, body=body())
@@ -370,10 +390,15 @@ class FakeHuggingFace:
         self.model_information_by_repository: dict[str, dict[str, Any]] = {}
         # (repository, revision, file name) → the file's JSON. A missing file answers as not found.
         self.json_files: dict[tuple[str, str, str], dict[str, Any]] = {}
+        # (repository, revision, file name) → a text file, such as chat_template.jinja.
+        self.text_files: dict[tuple[str, str, str], str] = {}
         # Repositories whose files are refused, like a gated model whose terms were not accepted.
         self.repositories_without_file_access: set[str] = set()
         # The token each request was sent with (None: without one), in order.
         self.tokens_sent: list[str | None] = []
+        # What a search answers, whatever is searched for; the search texts asked for, in order.
+        self.search_results: list[dict[str, Any]] = []
+        self.searches: list[str] = []
 
     def add_model(
         self,
@@ -426,6 +451,19 @@ class FakeHuggingFaceRepository(LanguageModelRepository):
         self.fake_hugging_face.tokens_sent.append(hugging_face_token)
         # Hugging Face finds a model whatever capitals are used.
         return self.fake_hugging_face.model_information_by_repository.get(hugging_face_repository.lower())
+
+    async def search_hugging_face_models(
+        self, search_text: str, result_limit: int, hugging_face_token: str | None
+    ) -> list[dict[str, Any]]:
+        self.fake_hugging_face.tokens_sent.append(hugging_face_token)
+        self.fake_hugging_face.searches.append(search_text)
+        return self.fake_hugging_face.search_results[:result_limit]
+
+    async def fetch_hugging_face_text_file(
+        self, hugging_face_repository: str, revision: str, file_name: str, hugging_face_token: str | None
+    ) -> str | None:
+        self.fake_hugging_face.tokens_sent.append(hugging_face_token)
+        return self.fake_hugging_face.text_files.get((hugging_face_repository, revision, file_name))
 
     async def fetch_hugging_face_json_file(
         self, hugging_face_repository: str, revision: str, file_name: str, hugging_face_token: str | None

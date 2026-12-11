@@ -289,7 +289,9 @@ install_launch_agent() {
     reload_launch_agent "$label" "$plist_file"
 }
 
-# Prints a launchd agent's plist: started when loaded, restarted whenever it stops.
+# Prints a launchd agent's plist: started when loaded, restarted whenever it stops. ProcessType Interactive:
+# without it launchd throttles the job's CPU and disk a little, and these jobs (the portal's VM, the
+# node-agent, exo answering chats) serve people who are waiting.
 # Arguments: label, working folder, its log file, the program and its arguments.
 launch_agent_plist() {
     local label="$1" working_folder="$2" agent_log_file="$3" program_arguments="" argument
@@ -318,6 +320,8 @@ $program_arguments    </array>
     <true/>
     <key>KeepAlive</key>
     <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
     <key>StandardOutPath</key>
     <string>$agent_log_file</string>
     <key>StandardErrorPath</key>

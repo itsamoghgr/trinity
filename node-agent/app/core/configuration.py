@@ -51,8 +51,9 @@ class Settings(BaseSettings):
     # Where the models are, one folder each, as exo expects them. The node-agent downloads them (pinned to
     # the revision the library checked) or copies them from another Mac; exo never downloads by itself.
     language_models_folder: Path = Path.home() / ".trinity" / "models"
-    # How often the node-agent asks the backend which models this Mac should have, and reports.
-    language_model_files_interval_in_seconds: int = 30
+    # How often the node-agent asks the backend which models this Mac should have, and reports. While a model
+    # is downloading or copying, it reports every 2 seconds instead.
+    language_model_files_interval_in_seconds: int = 5
     # Hugging Face, where models are downloaded from. Only changed for testing.
     hugging_face_url: str = "https://huggingface.co"
     # exo's API on this Mac. It has no login: only the node-agent talks to it, on localhost.

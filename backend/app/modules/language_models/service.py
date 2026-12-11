@@ -20,6 +20,7 @@ Other modules call this service. They never use this module's repository or mode
 This module depends on the audit logs, nodes, system settings and users services.
 """
 
+import asyncio
 import math
 import re
 import time
@@ -28,7 +29,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from app.core.errors import InvalidRequestError, NotFoundError, PermissionDeniedError
+from app.core.errors import ExternalServiceError, InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
 from app.modules.language_models.models import LanguageModel, LanguageModelCopy
@@ -39,7 +40,9 @@ from app.modules.language_models.schemas import (
     CopyReportRequest,
     CopySource,
     CopyState,
+    HuggingFaceSearchResult,
     InferenceEngineSettingsResponse,
+    MacFit,
     LanguageModelCopyResponse,
     LanguageModelSummary,
     LanguageModelAddRequest,
@@ -67,6 +70,16 @@ HUGGING_FACE_ADDRESS_PREFIX = re.compile(r"^(https?://)?(www\.)?huggingface\.co/
 PAGE_SUFFIX_PATTERN = re.compile(r"/(tree|blob|resolve|discussions|commits)/.*$")
 
 # Pipeline tags of models that answer in text. A model without a pipeline tag is let through.
+# Asked of Hugging Face, so enough are left after models that do not answer in text are left out.
+SEARCH_RESULTS_ASKED_FOR = 40
+SEARCH_RESULTS_SHOWN = 20
+# Each result's file sizes are asked of Hugging Face at the same time, at most this many at once.
+SIZE_REQUESTS_AT_ONCE = 8
+# Results that fit come first, then those that need several Macs; within each, most downloaded first.
+FIT_ORDER = [MacFit.ONE_MAC, MacFit.SEVERAL_MACS, MacFit.UNKNOWN, MacFit.TOO_BIG]
+QUANTIZATION_TAG_PATTERN = re.compile(r"^(\d{1,2})-?bit$")
+CHAT_TEMPLATE_FILE = "chat_template.jinja"
+TOOL_TEMPLATE_PATTERN = re.compile(r"\btools?\b|tool_calls")
 TEXT_PIPELINE_TAGS = {"text-generation", "image-text-to-text"}
 WEIGHTS_FILE_SUFFIX = ".safetensors"
 # Weights saved with Python's pickle can run any code when they are loaded.
@@ -111,6 +124,132 @@ class LanguageModelService:
             for language_model in language_models
         ]
 
+    async def search_models(self, search_text: str) -> list[HuggingFaceSearchResult]:
+        """MLX chat and text models on Hugging Face whose name matches, each with its real size and whether it fits
+        on the Macs: those that fit first, then most downloaded first. Each is marked when it is in the library
+        already. Nothing else is checked here: choosing one runs the full check."""
+        hugging_face_token = await self.system_settings_service.get_hugging_face_token()
+        found_models = await self.language_model_repository.search_hugging_face_models(
+            search_text, SEARCH_RESULTS_ASKED_FOR, hugging_face_token
+        )
+        repositories_in_library = {
+            language_model.hugging_face_repository.lower()
+            for language_model in await self.language_model_repository.list_models()
+        }
+        found_text_models: list[dict[str, Any]] = []
+        for found_model in found_models:
+            repository_name = found_model.get("id")
+            pipeline_tag = found_model.get("pipeline_tag")
+            if not isinstance(repository_name, str) or (
+                pipeline_tag is not None and pipeline_tag not in TEXT_PIPELINE_TAGS
+            ):
+                continue
+            found_text_models.append(found_model)
+            if len(found_text_models) == SEARCH_RESULTS_SHOWN:
+                break
+
+        usable_memory_per_mac = await self._usable_memory_per_mac()
+        requests_at_once = asyncio.Semaphore(SIZE_REQUESTS_AT_ONCE)
+
+        async def weights_size_of(repository_name: str) -> int | None:
+            async with requests_at_once:
+                return await self._weights_size_from_hugging_face(repository_name, hugging_face_token)
+
+        weights_sizes = await asyncio.gather(
+            *(weights_size_of(found_model["id"]) for found_model in found_text_models)
+        )
+
+        results: list[HuggingFaceSearchResult] = []
+        for found_model, weights_size_in_bytes in zip(found_text_models, weights_sizes, strict=True):
+            repository_name = found_model["id"]
+            tags = [tag for tag in found_model.get("tags") or [] if isinstance(tag, str)]
+            estimated_memory_in_gigabytes = (
+                self._estimate_memory_in_gigabytes(weights_size_in_bytes) if weights_size_in_bytes else None
+            )
+            fit, macs_needed = self._fit_on_the_macs(estimated_memory_in_gigabytes, usable_memory_per_mac)
+            results.append(
+                HuggingFaceSearchResult(
+                    hugging_face_repository=repository_name,
+                    downloads=self._whole_number_or_zero(found_model.get("downloads")),
+                    likes=self._whole_number_or_zero(found_model.get("likes")),
+                    last_modified=self._time_or_none(found_model.get("lastModified")),
+                    quantization_bits=self._quantization_bits_from_tags(tags),
+                    # Hugging Face says false, "auto" or "manual".
+                    is_gated=found_model.get("gated") not in (None, False),
+                    is_in_library=repository_name.lower() in repositories_in_library,
+                    weights_size_in_bytes=weights_size_in_bytes,
+                    estimated_memory_in_gigabytes=estimated_memory_in_gigabytes,
+                    fit=fit,
+                    macs_needed=macs_needed,
+                )
+            )
+        # sorted keeps Hugging Face's download order within each kind of fit.
+        return sorted(results, key=lambda result: FIT_ORDER.index(result.fit))
+
+    async def _weights_size_from_hugging_face(self, repository_name: str, hugging_face_token: str | None) -> int | None:
+        """The model's .safetensors files together, or None when Hugging Face does not say (or cannot be reached:
+        one model's size is not worth failing the whole search for)."""
+        try:
+            information = await self.language_model_repository.fetch_hugging_face_model_information(
+                repository_name, hugging_face_token
+            )
+        except ExternalServiceError:
+            return None
+        if information is None:
+            return None
+        weights_size_in_bytes = sum(
+            sibling.get("size") or 0
+            for sibling in information.get("siblings") or []
+            if isinstance(sibling, dict)
+            and isinstance(sibling.get("rfilename"), str)
+            and sibling["rfilename"].endswith(WEIGHTS_FILE_SUFFIX)
+            and isinstance(sibling.get("size") or 0, int)
+        )
+        return weights_size_in_bytes or None
+
+    async def _usable_memory_per_mac(self) -> list[int]:
+        """What each Mac has for instances and models: its memory less what is kept for macOS."""
+        return [
+            node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes
+            for node in await self.node_service.list_nodes()
+            if node.total_memory_in_gigabytes > node.reserved_memory_in_gigabytes
+        ]
+
+    @staticmethod
+    def _fit_on_the_macs(
+        estimated_memory_in_gigabytes: int | None, usable_memory_per_mac: list[int]
+    ) -> tuple[MacFit, int | None]:
+        """Whether a model fits on one Mac, across how many (biggest Macs first), or not at all."""
+        if estimated_memory_in_gigabytes is None or not usable_memory_per_mac:
+            return MacFit.UNKNOWN, None
+        memory_so_far = 0
+        for macs_used, usable_memory in enumerate(sorted(usable_memory_per_mac, reverse=True), start=1):
+            memory_so_far += usable_memory
+            if estimated_memory_in_gigabytes <= memory_so_far:
+                return (MacFit.ONE_MAC if macs_used == 1 else MacFit.SEVERAL_MACS), macs_used
+        return MacFit.TOO_BIG, None
+
+    @staticmethod
+    def _whole_number_or_zero(value: Any) -> int:
+        return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+    @staticmethod
+    def _time_or_none(value: Any) -> datetime | None:
+        if not isinstance(value, str):
+            return None
+        try:
+            return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        except ValueError:
+            return None
+
+    @staticmethod
+    def _quantization_bits_from_tags(tags: list[str]) -> int | None:
+        for tag in tags:
+            match = QUANTIZATION_TAG_PATTERN.match(tag)
+            if match:
+                return int(match.group(1))
+        return None
+
     async def check_model(self, request: LanguageModelCheckRequest) -> LanguageModelCheckResponse:
         return await self._check(request.hugging_face_repository)
 
@@ -132,6 +271,7 @@ class LanguageModelService:
                 context_length=check_result.context_length,
                 license=check_result.license,
                 is_gated=check_result.is_gated,
+                supports_tools=check_result.supports_tools,
                 added_by_user_id=acting_user.id,
             )
         )
@@ -145,7 +285,29 @@ class LanguageModelService:
                 "estimated_memory_in_gigabytes": language_model.estimated_memory_in_gigabytes,
             },
         )
-        return self._to_response(language_model, acting_user.full_name, acting_user)
+        # Every Mac that runs language models shows the model at once, waiting until its node-agent picks it up.
+        for node in await self.node_service.list_nodes():
+            if node.runs_language_models:
+                await self.language_model_repository.add_copy(
+                    LanguageModelCopy(language_model_id=language_model.id, node_id=node.id, state=CopyState.WAITING)
+                )
+        copies_by_model = await self._copy_responses_by_model()
+        return self._to_response(language_model, acting_user.full_name, acting_user).model_copy(
+            update={"copies": copies_by_model.get(language_model.id, [])}
+        )
+
+    async def get_model(self, model_id: uuid.UUID, acting_user: AuthenticatedUser) -> LanguageModelResponse:
+        """One model of the library, with its copies on the Macs: for the model's own page."""
+        language_model = await self.language_model_repository.get_model(model_id)
+        if language_model is None:
+            raise NotFoundError("Model not found.")
+        adder_name = None
+        if language_model.added_by_user_id is not None:
+            adder_name = (await self.user_service.get_user(language_model.added_by_user_id)).full_name
+        copies_by_model = await self._copy_responses_by_model()
+        return self._to_response(language_model, adder_name, acting_user).model_copy(
+            update={"copies": copies_by_model.get(language_model.id, [])}
+        )
 
     async def remove_model(self, model_id: uuid.UUID, acting_user: AuthenticatedUser) -> None:
         language_model = await self.language_model_repository.get_model(model_id)
@@ -173,6 +335,65 @@ class LanguageModelService:
         language_models = await self.language_model_repository.list_models()
         return [self._to_summary(language_model) for language_model in language_models]
 
+    async def learn_tool_support(self, model_id: uuid.UUID) -> bool | None:
+        """For a model added before tool support was recorded: reads it from Hugging Face now and keeps it.
+        None (unknown) when Hugging Face cannot be asked; it is tried again on the next request."""
+        language_model = await self.language_model_repository.get_model(model_id)
+        if language_model is None:
+            return None
+        if language_model.supports_tools is not None:
+            return language_model.supports_tools
+        hugging_face_token = await self.system_settings_service.get_hugging_face_token()
+        try:
+            information = await self.language_model_repository.fetch_hugging_face_model_information(
+                language_model.hugging_face_repository, hugging_face_token
+            )
+            file_names = {
+                sibling["rfilename"]
+                for sibling in (information or {}).get("siblings") or []
+                if isinstance(sibling, dict) and isinstance(sibling.get("rfilename"), str)
+            }
+            supports_tools = await self._read_tool_support(
+                language_model.hugging_face_repository, language_model.revision, file_names, hugging_face_token
+            )
+        except ExternalServiceError:
+            return None
+        if supports_tools is not None:
+            language_model.supports_tools = supports_tools
+            await self.language_model_repository.save_model(language_model)
+        return supports_tools
+
+    async def _read_tool_support(
+        self, repository_name: str, revision: str, file_names: set[str], hugging_face_token: str | None
+    ) -> bool | None:
+        """Whether the model's chat template has a place for tools. Templates that take them speak of "tools",
+        "tool_calls" or the "tool" role; one without them fails (in exo) on a request that brings them.
+        None when there is no chat template to read."""
+        chat_template: str | None = None
+        if CHAT_TEMPLATE_FILE in file_names:
+            chat_template = await self.language_model_repository.fetch_hugging_face_text_file(
+                repository_name, revision, CHAT_TEMPLATE_FILE, hugging_face_token
+            )
+        else:
+            for file_name in ("chat_template.json", "tokenizer_config.json"):
+                if file_name not in file_names:
+                    continue
+                settings = await self.language_model_repository.fetch_hugging_face_json_file(
+                    repository_name, revision, file_name, hugging_face_token
+                )
+                template = (settings or {}).get("chat_template")
+                # Some models have several named templates: [{"name": "default", "template": "..."}].
+                if isinstance(template, list):
+                    template = " ".join(
+                        part.get("template") or "" for part in template if isinstance(part, dict)
+                    )
+                if isinstance(template, str) and template:
+                    chat_template = template
+                    break
+        if not chat_template:
+            return None
+        return bool(TOOL_TEMPLATE_PATTERN.search(chat_template))
+
     async def find_model_by_name(self, name: str) -> LanguageModelSummary | None:
         """The model a request names, as "organisation/model" in any capitals (the gateway's "model")."""
         wanted = name.strip().lower()
@@ -188,6 +409,7 @@ class LanguageModelService:
             hugging_face_repository=language_model.hugging_face_repository,
             revision=language_model.revision,
             estimated_memory_in_gigabytes=language_model.estimated_memory_in_gigabytes,
+            supports_tools=language_model.supports_tools,
             created_at=language_model.created_at,
         )
 
@@ -479,11 +701,7 @@ class LanguageModelService:
         )
         fits_on_one_mac: bool | None = None
         if estimated_memory_in_gigabytes is not None:
-            usable_memory_per_mac = [
-                node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes
-                for node in await self.node_service.list_nodes()
-                if node.total_memory_in_gigabytes > node.reserved_memory_in_gigabytes
-            ]
+            usable_memory_per_mac = await self._usable_memory_per_mac()
             if usable_memory_per_mac:
                 fits_on_one_mac = estimated_memory_in_gigabytes <= max(usable_memory_per_mac)
                 if estimated_memory_in_gigabytes > sum(usable_memory_per_mac):
@@ -491,6 +709,12 @@ class LanguageModelService:
                         f"This model needs about {estimated_memory_in_gigabytes} GB of memory; all the Macs "
                         f"together have {sum(usable_memory_per_mac)} GB. Choose a smaller or more quantized version."
                     )
+
+        supports_tools = (
+            await self._read_tool_support(repository_name, revision, set(file_names_and_sizes), hugging_face_token)
+            if configuration is not None
+            else None
+        )
 
         if await self.language_model_repository.find_model_by_repository(repository_name) is not None:
             problems.append(f"{repository_name} is already in the library.")
@@ -507,6 +731,7 @@ class LanguageModelService:
             context_length=context_length,
             license=self._license_from(information, tags),
             is_gated=is_gated,
+            supports_tools=supports_tools,
             fits_on_one_mac=fits_on_one_mac,
         )
 
@@ -583,6 +808,7 @@ class LanguageModelService:
             context_length=language_model.context_length,
             license=language_model.license,
             is_gated=language_model.is_gated,
+            supports_tools=language_model.supports_tools,
             added_by_user_id=language_model.added_by_user_id,
             added_by_full_name=added_by_full_name,
             can_be_removed_by_me=self._may_remove(language_model, acting_user),

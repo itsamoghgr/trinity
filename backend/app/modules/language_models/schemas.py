@@ -19,6 +19,38 @@ class LanguageModelAddRequest(BaseModel):
     hugging_face_repository: PastedRepository
 
 
+# What people type to search Hugging Face, for example "qwen3 4bit".
+SearchText = Annotated[str, StringConstraints(strip_whitespace=True, min_length=2, max_length=100)]
+
+
+class MacFit(StrEnum):
+    """Whether a model found on Hugging Face fits in the memory the Macs have for instances and models."""
+
+    ONE_MAC = "one_mac"  # fits on the Mac with the most memory
+    SEVERAL_MACS = "several_macs"  # only spread across macs_needed Macs
+    TOO_BIG = "too_big"  # more than all the Macs together
+    UNKNOWN = "unknown"  # its size could not be read, or no Mac is registered yet
+
+
+class HuggingFaceSearchResult(BaseModel):
+    """One MLX text model Hugging Face found, with its size. Not checked in full: adding it still is."""
+
+    hugging_face_repository: str
+    downloads: int
+    likes: int
+    last_modified: datetime | None
+    # 4 for a model tagged "4-bit"; None when Hugging Face does not say.
+    quantization_bits: int | None
+    is_gated: bool
+    is_in_library: bool
+    # The .safetensors files together, and the memory estimated from them the same way the check does.
+    weights_size_in_bytes: int | None
+    estimated_memory_in_gigabytes: int | None
+    fit: MacFit
+    # The fewest Macs it fits across, biggest first; None when it does not fit or its size is unknown.
+    macs_needed: int | None
+
+
 class LanguageModelCheckResponse(BaseModel):
     """What Trinity found out about a Hugging Face model before adding it.
 
@@ -37,6 +69,8 @@ class LanguageModelCheckResponse(BaseModel):
     context_length: int | None = None
     license: str | None = None
     is_gated: bool | None = None
+    # Whether its chat template takes tools (function calling); None when it could not be read.
+    supports_tools: bool | None = None
     # Compared with the memory the Macs have for instances and models; None while no Mac is registered.
     fits_on_one_mac: bool | None = None
 
@@ -87,6 +121,8 @@ class LanguageModelSummary(BaseModel):
     hugging_face_repository: str
     revision: str
     estimated_memory_in_gigabytes: int
+    # Whether its chat template takes tools; None until read from Hugging Face.
+    supports_tools: bool | None
     created_at: datetime
 
 
@@ -145,6 +181,7 @@ class LanguageModelResponse(BaseModel):
     context_length: int | None
     license: str | None
     is_gated: bool
+    supports_tools: bool | None
     added_by_user_id: uuid.UUID | None
     # None when the person who added it no longer exists.
     added_by_full_name: str | None

@@ -45,6 +45,10 @@ from app.modules.inference.schemas import (
     LoadShareResponse,
     LoadState,
     MacMemory,
+    ModelSpeedByDay,
+    ModelSpeedResponse,
+    ModelSpeedSummary,
+    ModelSpeedTotals,
     RequestOutcome,
     UnloadReason,
     UsageByDay,
@@ -79,6 +83,10 @@ LONGEST_WAIT_FOR_A_LOAD_IN_SECONDS = 10 * 60
 SECONDS_BETWEEN_LOAD_CHECKS = 2.0
 # The usage pages cover this many days.
 USAGE_DAYS_COVERED = 30
+# The Models page shows each model's speed over this many days; a model's own page over USAGE_DAYS_COVERED.
+SPEED_SUMMARY_DAYS_COVERED = 7
+# While a model is loading, the portal asks exo how far it is at most this often (per backend process).
+SECONDS_BETWEEN_LOADING_CHECKS_FOR_THE_PORTAL = 2.0
 # A non-streamed answer is read for its token counts only up to this size.
 LONGEST_ANSWER_READ_FOR_USAGE_IN_BYTES = 10 * 1024 * 1024
 
@@ -86,11 +94,23 @@ BUSY_MESSAGE = (
     "Busy: the Macs that have {model} do not have enough free memory for it right now "
     "(instances and other models are using it). Try again later."
 )
+# A streamed answer that sends nothing for this long is given up on: exo has got stuck (seen when its runner
+# crashed on a request and the next request was never run). The first wait is longer: reading a long
+# conversation before the first token can take a while on a big model.
+LONGEST_WAIT_FOR_THE_FIRST_EVENT_IN_SECONDS = 180
+LONGEST_SILENCE_IN_AN_ANSWER_IN_SECONDS = 120
+# Roles a chat request may give its messages. OpenAI's newer "developer" is the same as "system" to the models.
+MESSAGE_ROLES = {"system", "user", "assistant", "tool"}
+RENAMED_MESSAGE_ROLES = {"developer": "system"}
 READY_RUNNER_STATUSES = {"RunnerReady", "RunnerRunning"}
 FAILED_RUNNER_STATUSES = {"RunnerFailed"}
 
 
 class InferenceService:
+    # When this backend process last asked exo how loading models are going, for the portal (time.monotonic()).
+    # Shared by every request this process serves, so open Models pages do not ask exo more often than that.
+    last_loading_check_at = 0.0
+
     def __init__(
         self,
         inference_repository: InferenceRepository,
@@ -108,8 +128,23 @@ class InferenceService:
         self.audit_log_service = audit_log_service
 
     async def list_loads(self) -> list[LanguageModelLoadResponse]:
+        """What is loaded. A model that is still loading is first checked with exo, so the portal shows its
+        progress, and that it is ready, within seconds rather than at the next scheduled check."""
         nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+        await self._follow_loading_loads(nodes_by_id)
         return [await self._to_response(load, nodes_by_id) for load in await self.inference_repository.list_loads()]
+
+    async def _follow_loading_loads(self, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> None:
+        if time.monotonic() - InferenceService.last_loading_check_at < SECONDS_BETWEEN_LOADING_CHECKS_FOR_THE_PORTAL:
+            return
+        loading_loads = await self.inference_repository.list_loading_loads_for_update()
+        if not loading_loads:
+            return
+        InferenceService.last_loading_check_at = time.monotonic()
+        exo_state = await self._read_exo_state(nodes_by_id)
+        for load in loading_loads:
+            # No idle unloading here: a loading model has not been usable yet.
+            await self._check(load, nodes_by_id, exo_state, None)
 
     async def ensure_model_is_not_loaded(self, model_id: uuid.UUID) -> None:
         """Before a model leaves the library."""
@@ -423,6 +458,9 @@ class InferenceService:
         language_model = await self.language_model_service.find_model_by_name(model_name)
         if language_model is None:
             raise NotFoundError(f"The model {model_name} is not in Trinity's library. GET /v1/models lists them.")
+        # Checked before anything loads or reaches exo: a message the model's chat template cannot take makes
+        # exo's runner crash, and after a few such crashes exo stops answering anyone on that model.
+        request_body = await self._fit_for_the_model(request_body, language_model)
 
         load = await self._ready_load_of(language_model, caller)
         load.last_used_at = datetime.now(UTC)
@@ -447,8 +485,48 @@ class InferenceService:
         return GatewayAnswer(
             status_code=answer.status_code,
             content_type=answer.content_type,
-            body=self._pass_on_and_record(answer, record, started_at, is_streamed=bool(request_body.get("stream"))),
+            body=self._pass_on_and_record(
+                answer, record, started_at, is_streamed=bool(request_body.get("stream")), load_id=load.id
+            ),
         )
+
+    async def _fit_for_the_model(
+        self, request_body: dict[str, Any], language_model: LanguageModelSummary
+    ) -> dict[str, Any]:
+        """The request as exo should get it, or a clear 400 when the model cannot take it: "developer" messages
+        become "system" ones; unknown roles are refused; tools are refused for a model whose chat template has
+        no place for them."""
+        messages = request_body.get("messages")
+        if not isinstance(messages, list) or not messages:
+            raise InvalidRequestError('Send the conversation in "messages", a list of {"role", "content"}.')
+        fitted_messages: list[Any] = []
+        for message in messages:
+            if not isinstance(message, dict):
+                raise InvalidRequestError('Each of "messages" is an object with "role" and "content".')
+            role = RENAMED_MESSAGE_ROLES.get(message.get("role"), message.get("role"))
+            if role not in MESSAGE_ROLES:
+                raise InvalidRequestError(
+                    f'A message has the role "{message.get("role")}"; messages can be system, user, assistant '
+                    "or tool."
+                )
+            fitted_messages.append({**message, "role": role})
+
+        uses_tools = bool(request_body.get("tools")) or any(
+            message["role"] == "tool" or message.get("tool_calls") for message in fitted_messages
+        )
+        if uses_tools:
+            supports_tools = language_model.supports_tools
+            if supports_tools is None:
+                supports_tools = await self.language_model_service.learn_tool_support(language_model.id)
+                # Kept even though this request may be refused just below (a refusal rolls the request back).
+                await self.inference_repository.commit()
+            if supports_tools is False:
+                raise InvalidRequestError(
+                    f"{language_model.hugging_face_repository} does not support tools (function calling): its chat "
+                    "template has no place for them. Choose a model that does, such as a Qwen3 model, or send the "
+                    "request without tools."
+                )
+        return {**request_body, "messages": fitted_messages}
 
     async def _ready_load_of(self, language_model: LanguageModelSummary, caller: GatewayCaller) -> LanguageModelLoad:
         """The model's load once exo has it ready: loaded now if it was not (anyone with
@@ -504,16 +582,68 @@ class InferenceService:
         return GatewayAnswer(status_code=answer.status_code, content_type="application/json", body=error_body())
 
     async def _pass_on_and_record(
-        self, answer: InferenceEngineAnswer, record: LanguageModelRequest, started_at: float, is_streamed: bool
+        self,
+        answer: InferenceEngineAnswer,
+        record: LanguageModelRequest,
+        started_at: float,
+        is_streamed: bool,
+        load_id: uuid.UUID,
     ) -> AsyncIterator[bytes]:
         """Hands on exo's answer as it arrives, reading the token counts from it on the way, then records the
-        request: answered, failed (the answer broke off), or cancelled (the caller went away)."""
+        request: answered, failed (the answer broke off), or cancelled (the caller went away).
+
+        A streamed answer that goes silent too long, or ends without a word or a finish, means exo is in
+        trouble on this model: the caller gets an error event, and the model is unloaded so the next request
+        loads it afresh instead of waiting on a stuck exo."""
         usage_reader = UsageReader(is_streamed)
+        exo_got_stuck = False
+        # Silence is counted from the last event, so keep-alive pings alone do not hide a stuck exo.
+        last_event_at = time.monotonic()
+        events_seen = 0
         try:
-            async for chunk in answer.body:
+            chunks = aiter(answer.body)
+            while True:
+                if not is_streamed:
+                    silence_limit = None  # a whole answer comes at once, when it is done
+                elif usage_reader.event_count:
+                    silence_limit = LONGEST_SILENCE_IN_AN_ANSWER_IN_SECONDS
+                else:
+                    silence_limit = LONGEST_WAIT_FOR_THE_FIRST_EVENT_IN_SECONDS
+                time_left = None if silence_limit is None else silence_limit - (time.monotonic() - last_event_at)
+                try:
+                    if time_left is not None and time_left <= 0:
+                        raise TimeoutError
+                    chunk = await asyncio.wait_for(anext(chunks), timeout=time_left)
+                except StopAsyncIteration:
+                    break
+                except TimeoutError:
+                    exo_got_stuck = True
+                    logger.warning(
+                        "inference.answer_went_silent", model=record.hugging_face_repository, seconds=silence_limit
+                    )
+                    yield self._error_event(
+                        f"exo stopped answering on {record.hugging_face_repository} for {silence_limit} seconds. "
+                        "Trinity unloads it so it loads afresh: send the message again."
+                    )
+                    break
                 usage_reader.feed(chunk)
+                if usage_reader.event_count > events_seen:
+                    events_seen = usage_reader.event_count
+                    last_event_at = time.monotonic()
+                if record.time_to_first_token_in_milliseconds is None and usage_reader.has_seen_text:
+                    record.time_to_first_token_in_milliseconds = elapsed_milliseconds(started_at)
                 yield chunk
-            record.outcome = RequestOutcome.ANSWERED.value
+            usage_reader.read_the_rest()
+            if not exo_got_stuck and is_streamed and not usage_reader.has_seen_text and not usage_reader.has_finished:
+                # exo ended the answer without a word and without saying it was done: its runner failed.
+                exo_got_stuck = True
+                logger.warning("inference.answer_was_empty", model=record.hugging_face_repository)
+                yield self._error_event(
+                    f"exo failed on {record.hugging_face_repository} without answering. Trinity unloads it so it "
+                    "loads afresh: send the message again."
+                )
+            if not exo_got_stuck:
+                record.outcome = RequestOutcome.ANSWERED.value
         except (asyncio.CancelledError, GeneratorExit):
             record.outcome = RequestOutcome.CANCELLED.value
             raise
@@ -529,6 +659,25 @@ class InferenceService:
                 await self.inference_repository.record_request(record)
             except Exception:
                 logger.exception("inference.request_not_recorded", model=record.hugging_face_repository)
+            if exo_got_stuck:
+                await self._unload_stuck_model(load_id)
+
+    @staticmethod
+    def _error_event(message: str) -> bytes:
+        """An error in the middle of a streamed answer, as OpenAI sends one (the portal's chat shows it)."""
+        return f"data: {json.dumps(gateway_error_body(503, message))}\n\n".encode()
+
+    async def _unload_stuck_model(self, load_id: uuid.UUID) -> None:
+        """Unloads a model whose exo stopped answering, so its next request loads it afresh. Never raises: the
+        answer is already over, and the scheduled checks clean up anything left."""
+        try:
+            load = await self.inference_repository.get_load_for_update(load_id)
+            if load is not None:
+                nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+                await self._unload_quietly(load, nodes_by_id, UnloadReason.FAILED)
+            await self.inference_repository.commit()
+        except Exception:
+            logger.exception("inference.stuck_model_not_unloaded", load_id=str(load_id))
 
     # ── Usage and memory, for the portal ────────────────────────────────────
 
@@ -581,6 +730,43 @@ class InferenceService:
             by_day=by_day,
             by_model=by_model,
             by_person=by_person,
+        )
+
+    async def list_model_speeds(self) -> list[ModelSpeedSummary]:
+        """Each model's speed and requests over the last 7 days, everyone's together, for the Models page."""
+        since = datetime.now(UTC) - timedelta(days=SPEED_SUMMARY_DAYS_COVERED)
+        return [
+            ModelSpeedSummary(
+                language_model_id=group, days_covered=SPEED_SUMMARY_DAYS_COVERED, **self._speed_totals(row).model_dump()
+            )
+            for group, *row in await self.inference_repository.sum_speed(since, None, "model")
+        ]
+
+    async def get_model_speed(self, model_id: uuid.UUID) -> ModelSpeedResponse:
+        """One model's speed and use per day over the last 30 days, everyone's together, for its own page."""
+        await self.language_model_service.get_model_summary(model_id)  # 404 for a model not in the library
+        since = datetime.now(UTC) - timedelta(days=USAGE_DAYS_COVERED)
+        totals_rows = await self.inference_repository.sum_speed(since, model_id, "model")
+        by_day = [
+            ModelSpeedByDay(day=group.date(), **self._speed_totals(row).model_dump())
+            for group, *row in await self.inference_repository.sum_speed(since, model_id, "day")
+        ]
+        totals = self._speed_totals(totals_rows[0][1:]) if totals_rows else self._speed_totals((0, 0, 0, 0, 0, None))
+        return ModelSpeedResponse(
+            language_model_id=model_id, days_covered=USAGE_DAYS_COVERED, totals=totals, by_day=by_day
+        )
+
+    @staticmethod
+    def _speed_totals(row) -> ModelSpeedTotals:
+        requests, prompt_tokens, completion_tokens, measured_tokens, writing_milliseconds, median_first_token = row
+        return ModelSpeedTotals(
+            requests=requests,
+            prompt_tokens=prompt_tokens,
+            completion_tokens=completion_tokens,
+            tokens_per_second=(
+                round(measured_tokens / (writing_milliseconds / 1000), 1) if writing_milliseconds > 0 else None
+            ),
+            median_time_to_first_token_in_milliseconds=median_first_token,
         )
 
     async def get_memory_split(self) -> list[MacMemory]:
@@ -653,12 +839,18 @@ def elapsed_milliseconds(started_at: float) -> int:
 
 class UsageReader:
     """Finds the token counts ("usage") in exo's answer as it passes: in the last event of a streamed answer
-    (server-sent events, "data: {...}" lines), or in the body of a plain one."""
+    (server-sent events, "data: {...}" lines), or in the body of a plain one. For a streamed answer it also
+    notices the first piece of text (has_seen_text), for the time to first token."""
 
     def __init__(self, is_streamed: bool) -> None:
         self.is_streamed = is_streamed
         self.buffer = b""
         self.last_usage: dict[str, Any] = {}
+        self.has_seen_text = False
+        # "data:" events read so far.
+        self.event_count = 0
+        # A finish_reason or [DONE]: exo said the answer is complete, even an empty one.
+        self.has_finished = False
 
     def feed(self, chunk: bytes) -> None:
         if not self.is_streamed:
@@ -670,21 +862,45 @@ class UsageReader:
         for line in lines:
             self._read_event_line(line.strip())
 
-    def usage(self) -> dict[str, Any]:
+    def read_the_rest(self) -> None:
+        """Reads the last line of a streamed answer, when it did not end with a line break."""
         if self.is_streamed:
             self._read_event_line(self.buffer.strip())
+            self.buffer = b""
+
+    def usage(self) -> dict[str, Any]:
+        if self.is_streamed:
+            self.read_the_rest()
         else:
             self._read_usage(self.buffer)
         return {key: value for key, value in self.last_usage.items() if isinstance(value, int)}
 
     def _read_event_line(self, line: bytes) -> None:
-        if line.startswith(b"data:") and line != b"data: [DONE]":
-            self._read_usage(line.removeprefix(b"data:").strip())
+        if not line.startswith(b"data:"):
+            return
+        self.event_count += 1
+        data = line.removeprefix(b"data:").strip()
+        if data == b"[DONE]":
+            self.has_finished = True
+            return
+        self._read_usage(data)
 
     def _read_usage(self, text: bytes) -> None:
         try:
-            usage = json.loads(text).get("usage")
+            event = json.loads(text)
+            usage = event.get("usage")
         except (ValueError, AttributeError):
             return
         if isinstance(usage, dict):
             self.last_usage = usage
+        if self.is_streamed and not self.has_seen_text:
+            choices = event.get("choices")
+            delta = choices[0].get("delta") if isinstance(choices, list) and choices and isinstance(choices[0], dict) else None
+            if isinstance(delta, dict) and (
+                delta.get("content") or delta.get("reasoning_content") or delta.get("tool_calls")
+            ):
+                self.has_seen_text = True
+        if self.is_streamed:
+            choices = event.get("choices")
+            if isinstance(choices, list) and choices and isinstance(choices[0], dict) and choices[0].get("finish_reason"):
+                self.has_finished = True

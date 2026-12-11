@@ -1,9 +1,17 @@
 import { callBackend } from "@/lib/api-client"
 
-import type { LanguageModel, LanguageModelCheck } from "./language-model-types"
+import type { HuggingFaceSearchResult, LanguageModel, LanguageModelCheck } from "./language-model-types"
 
 export function fetchLanguageModels(): Promise<LanguageModel[]> {
   return callBackend<LanguageModel[]>("/api/language-models")
+}
+
+export function fetchLanguageModel(languageModelId: string): Promise<LanguageModel> {
+  return callBackend<LanguageModel>(`/api/language-models/${languageModelId}`)
+}
+
+export function searchHuggingFace(searchText: string): Promise<HuggingFaceSearchResult[]> {
+  return callBackend<HuggingFaceSearchResult[]>(`/api/language-models/search?query=${encodeURIComponent(searchText)}`)
 }
 
 export function checkLanguageModel(huggingFaceRepository: string): Promise<LanguageModelCheck> {

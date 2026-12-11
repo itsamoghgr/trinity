@@ -46,6 +46,17 @@ class ConversationMessageResponse(BaseModel):
     content: str
     is_complete: bool
     created_at: datetime
+    # Answers only: the model's reasoning before the answer, and how long it thought (None when it did not).
+    reasoning: str | None = None
+    thinking_duration_in_milliseconds: int | None = None
+    # Answers only, as far as known (None for messages and for answers saved before they were measured).
+    # completion_tokens include the thinking.
+    prompt_tokens: int | None = None
+    completion_tokens: int | None = None
+    time_to_first_token_in_milliseconds: int | None = None
+    duration_in_milliseconds: int | None = None
+    # Answer tokens per second after the first one.
+    tokens_per_second: float | None = None
 
 
 class ConversationResponse(ConversationSummary):

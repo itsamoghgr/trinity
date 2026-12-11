@@ -1,30 +1,41 @@
 "use client"
 
 import { useState } from "react"
-import { LockIcon, Trash2Icon } from "lucide-react"
+import Link from "next/link"
+import { useRouter } from "next/navigation"
+import { ChevronRightIcon, LockIcon, Trash2Icon } from "lucide-react"
 import { toast } from "sonner"
 
 import { ConfirmDialog } from "@/components/shared/confirm-dialog"
 import { Button } from "@/components/ui/button"
 import { TableCell, TableRow } from "@/components/ui/table"
+import { formatDuration, formatTokensPerSecond } from "@/features/inference/inference-hooks"
+import type { ModelSpeedSummary } from "@/features/inference/inference-types"
 
-import { describeModelDetails, describeSize, useRemoveLanguageModel } from "../language-model-hooks"
+import { listModelDetails, useRemoveLanguageModel } from "../language-model-hooks"
 import type { LanguageModel } from "../language-model-types"
 import { LanguageModelCopies } from "./language-model-copies"
 import { LanguageModelLoadControls } from "./language-model-load-controls"
 
 /** Which columns hide on narrow screens. The table header uses the same classes. */
 export const COLUMN_VISIBILITY = {
-  details: "hidden md:table-cell",
-  copies: "hidden sm:table-cell",
-  license: "hidden lg:table-cell",
-  addedBy: "hidden xl:table-cell",
+  copies: "hidden md:table-cell",
+  speed: "hidden lg:table-cell",
 }
 
-export function LanguageModelRow({ languageModel }: { languageModel: LanguageModel }) {
+type LanguageModelRowProps = {
+  languageModel: LanguageModel
+  /** Its speed over the last 7 days; undefined while not known, or when nobody asked it anything. */
+  speed: ModelSpeedSummary | undefined
+}
+
+/** One model of the library. The whole row opens the model's own page; its buttons do only their own job. */
+export function LanguageModelRow({ languageModel, speed }: LanguageModelRowProps) {
+  const router = useRouter()
   const [isConfirmOpen, setIsConfirmOpen] = useState(false)
   const removeLanguageModel = useRemoveLanguageModel()
   const [organisation, modelName] = languageModel.hugging_face_repository.split("/")
+  const pageAddress = `/models/${languageModel.id}`
 
   function confirmRemove() {
     removeLanguageModel.mutate(languageModel.id, {
@@ -34,73 +45,95 @@ export function LanguageModelRow({ languageModel }: { languageModel: LanguageMod
   }
 
   return (
-    <TableRow>
-      <TableCell className="max-w-72 pl-4">
-        <a
-          href={`https://huggingface.co/${languageModel.hugging_face_repository}`}
-          target="_blank"
-          rel="noreferrer"
-          className="flex min-w-0 flex-col hover:underline"
-        >
-          <span className="truncate font-medium">{modelName}</span>
-          <span className="truncate text-xs text-muted-foreground">{organisation}</span>
-        </a>
-      </TableCell>
-      <TableCell className={COLUMN_VISIBILITY.details}>
-        <span className="text-sm">{describeModelDetails(languageModel)}</span>
-      </TableCell>
-      <TableCell>
-        <div className="flex flex-col">
-          <span>{languageModel.estimated_memory_in_gigabytes} GB</span>
-          <span className="text-xs text-muted-foreground">
-            {describeSize(languageModel.weights_size_in_bytes)} download
-          </span>
+    <TableRow className="cursor-pointer align-top" onClick={() => router.push(pageAddress)}>
+      <TableCell className="max-w-80 py-4 pl-4">
+        <div className="flex min-w-0 flex-col gap-1.5">
+          <Link
+            href={pageAddress}
+            onClick={(event) => event.stopPropagation()}
+            className="flex min-w-0 flex-col rounded-sm focus-visible:ring-2 focus-visible:ring-ring/50 focus-visible:outline-none"
+          >
+            <span className="truncate font-semibold tracking-[-0.01em]">{modelName}</span>
+            <span className="truncate text-xs text-muted-foreground">{organisation}</span>
+          </Link>
+          <ul className="flex flex-wrap gap-1" aria-label="Details">
+            {listModelDetails(languageModel).map((detail) => (
+              <li key={detail} className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                {detail}
+              </li>
+            ))}
+            <li className="rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+              {languageModel.estimated_memory_in_gigabytes} GB memory
+            </li>
+            {languageModel.is_gated ? (
+              <li className="flex items-center gap-1 rounded-md bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">
+                <LockIcon className="size-2.5" aria-hidden /> Gated
+              </li>
+            ) : null}
+          </ul>
         </div>
       </TableCell>
-      <TableCell className={COLUMN_VISIBILITY.copies}>
+      <TableCell className={`${COLUMN_VISIBILITY.copies} w-56 py-4`}>
         <LanguageModelCopies copies={languageModel.copies} />
       </TableCell>
-      <TableCell>
+      <TableCell className="w-60 py-4" onClick={(event) => event.stopPropagation()}>
         <LanguageModelLoadControls languageModel={languageModel} />
       </TableCell>
-      <TableCell className={COLUMN_VISIBILITY.license}>
-        <span className="flex items-center gap-1.5">
-          {languageModel.license ?? "Not stated"}
-          {languageModel.is_gated ? <LockIcon className="size-3.5 text-muted-foreground" aria-label="Gated" /> : null}
-        </span>
+      <TableCell className={`${COLUMN_VISIBILITY.speed} w-36 py-4`}>
+        <SpeedSummary speed={speed} />
       </TableCell>
-      <TableCell className={COLUMN_VISIBILITY.addedBy}>
-        <div className="flex flex-col">
-          <span>{languageModel.added_by_full_name ?? "Someone who left"}</span>
-          <span className="text-xs text-muted-foreground">
-            {new Date(languageModel.created_at).toLocaleDateString(undefined, { dateStyle: "medium" })}
-          </span>
+      <TableCell className="w-20 py-4 pr-4" onClick={(event) => event.stopPropagation()}>
+        <div className="flex items-center justify-end gap-1">
+          {languageModel.can_be_removed_by_me ? (
+            <>
+              <Button
+                variant="ghost"
+                size="icon-sm"
+                onClick={() => setIsConfirmOpen(true)}
+                disabled={removeLanguageModel.isPending}
+                aria-label={`Remove ${languageModel.hugging_face_repository}`}
+              >
+                <Trash2Icon />
+              </Button>
+              <ConfirmDialog
+                open={isConfirmOpen}
+                onOpenChange={setIsConfirmOpen}
+                title={`Remove ${modelName}?`}
+                description="It leaves the library, so nobody can chat with it or use it through the API, and the Macs delete their copies. It can be added again later."
+                confirmLabel="Remove model"
+                onConfirm={confirmRemove}
+                isDestructive
+              />
+            </>
+          ) : null}
+          <ChevronRightIcon className="size-4 text-muted-foreground" aria-hidden />
         </div>
       </TableCell>
-      <TableCell className="w-10 pr-4">
-        {languageModel.can_be_removed_by_me ? (
-          <>
-            <Button
-              variant="ghost"
-              size="icon-sm"
-              onClick={() => setIsConfirmOpen(true)}
-              disabled={removeLanguageModel.isPending}
-              aria-label={`Remove ${languageModel.hugging_face_repository}`}
-            >
-              <Trash2Icon />
-            </Button>
-            <ConfirmDialog
-              open={isConfirmOpen}
-              onOpenChange={setIsConfirmOpen}
-              title={`Remove ${modelName}?`}
-              description="It leaves the library, so nobody can chat with it or use it through the API, and the Macs delete their copies. It can be added again later."
-              confirmLabel="Remove model"
-              onConfirm={confirmRemove}
-              isDestructive
-            />
-          </>
-        ) : null}
-      </TableCell>
     </TableRow>
+  )
+}
+
+/** "42.3 tokens/s" and how many requests this week; a quiet dash when nobody asked it anything yet. */
+function SpeedSummary({ speed }: { speed: ModelSpeedSummary | undefined }) {
+  if (!speed || speed.requests === 0) {
+    return <span className="text-sm text-muted-foreground">No requests this week</span>
+  }
+  return (
+    <div className="flex flex-col">
+      {speed.tokens_per_second !== null ? (
+        <span className="text-sm">
+          <span className="font-semibold tabular-nums">{formatTokensPerSecond(speed.tokens_per_second)}</span>{" "}
+          <span className="text-muted-foreground">tokens/s</span>
+        </span>
+      ) : null}
+      <span className="text-xs text-muted-foreground tabular-nums">
+        {speed.requests.toLocaleString()} {speed.requests === 1 ? "request" : "requests"} this week
+      </span>
+      {speed.median_time_to_first_token_in_milliseconds !== null ? (
+        <span className="text-xs text-muted-foreground tabular-nums">
+          First token in {formatDuration(speed.median_time_to_first_token_in_milliseconds)}
+        </span>
+      ) : null}
+    </div>
   )
 }

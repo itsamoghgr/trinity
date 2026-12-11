@@ -39,4 +39,15 @@ class ConversationMessage(Base):
     content: Mapped[str]
     # False for an answer that was stopped, or broke off, before the end.
     is_complete: Mapped[bool] = mapped_column(server_default=text("true"))
+    # For answers from models that think first (Qwen3, for example): their reasoning, shown folded away above
+    # the answer, and how long it took. Never sent back to the model with the conversation.
+    reasoning: Mapped[str | None]
+    thinking_duration_in_milliseconds: Mapped[int | None]
+    # For answers, as far as known: tokens read (the conversation so far) and written (thinking included), the
+    # time from sending the message to the model's first token of any kind (waiting for it to load included),
+    # and to the end.
+    prompt_tokens: Mapped[int | None]
+    completion_tokens: Mapped[int | None]
+    time_to_first_token_in_milliseconds: Mapped[int | None]
+    duration_in_milliseconds: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now())

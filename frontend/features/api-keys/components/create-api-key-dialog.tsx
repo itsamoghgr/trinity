@@ -1,7 +1,7 @@
 "use client"
 
 import { useState } from "react"
-import { PlusIcon, TriangleAlertIcon } from "lucide-react"
+import { TriangleAlertIcon } from "lucide-react"
 
 import { CopyButton } from "@/components/shared/copy-button"
 import { Button } from "@/components/ui/button"
@@ -12,7 +12,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog"
 import { Input } from "@/components/ui/input"
 import { Label } from "@/components/ui/label"
@@ -28,16 +27,22 @@ const LIFETIME_CHOICES: { value: string; label: string; lifetime: ApiKeyLifetime
   { value: "never", label: "Never", lifetime: null },
 ]
 
-/** Makes an API key, then shows it once, with how to use it. It cannot be shown again. */
-export function CreateApiKeyDialog() {
-  const [open, setOpen] = useState(false)
+/** Makes an API key, then shows it once, with how to use it. It cannot be shown again, so whoever renders
+ * this must keep it mounted while the list of keys changes: the first key turns the empty state into the list. */
+export function CreateApiKeyDialog({
+  open,
+  onOpenChange,
+}: {
+  open: boolean
+  onOpenChange: (isOpen: boolean) => void
+}) {
   const [name, setName] = useState("")
   const [lifetimeChoice, setLifetimeChoice] = useState("90")
   const [createdKey, setCreatedKey] = useState<CreatedApiKey | null>(null)
   const createApiKey = useCreateApiKey()
 
   function changeOpen(isOpen: boolean) {
-    setOpen(isOpen)
+    onOpenChange(isOpen)
     if (!isOpen) {
       setName("")
       setLifetimeChoice("90")
@@ -54,11 +59,6 @@ export function CreateApiKeyDialog() {
 
   return (
     <Dialog open={open} onOpenChange={changeOpen}>
-      <DialogTrigger asChild>
-        <Button>
-          <PlusIcon /> Create API key
-        </Button>
-      </DialogTrigger>
       <DialogContent className="sm:max-w-lg">
         {createdKey ? (
           <div className="flex flex-col gap-5">

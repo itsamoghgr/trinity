@@ -78,4 +78,7 @@ class LanguageModelRequest(Base):
     completion_tokens: Mapped[int | None]
     # From the request arriving to the last byte of the answer, waiting for a load included.
     duration_in_milliseconds: Mapped[int]
+    # From the request arriving to the first piece of the answer's text, waiting for a load included. Only for
+    # streamed answers that got that far. Speed (tokens per second) is completion_tokens over the time after it.
+    time_to_first_token_in_milliseconds: Mapped[int | None]
     created_at: Mapped[datetime] = mapped_column(server_default=func.now(), index=True)

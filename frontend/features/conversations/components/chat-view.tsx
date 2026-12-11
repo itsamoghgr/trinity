@@ -21,6 +21,7 @@ import {
 import type { Conversation, StreamingAnswer } from "../conversation-types"
 import { ChatComposer } from "./chat-composer"
 import { ChatMessage } from "./chat-message"
+import { SavedAnswerStatistics, StreamingAnswerStatistics } from "./chat-message-statistics"
 import { ModelPicker } from "./model-picker"
 
 /** How close to the bottom (in pixels) counts as following the answer: it then scrolls along as it grows. */
@@ -154,6 +155,10 @@ function Messages({
   onRetry: (conversationId: string, content: string) => void
 }) {
   const isModelLoaded = useIsModelLoaded(conversation.language_model_id)
+  const { data: languageModels } = useLanguageModels()
+  const contextLength =
+    languageModels?.find((languageModel) => languageModel.id === conversation.language_model_id)?.context_length ??
+    null
   const lastMessage = conversation.messages.at(-1)
   // The question is saved before the answer starts; until the saved chat comes back it is shown from here.
   const showsQuestion =
@@ -171,6 +176,13 @@ function Messages({
           role={message.role}
           content={message.content}
           isIncomplete={!message.is_complete}
+          reasoning={message.reasoning}
+          thinkingDurationInMilliseconds={message.thinking_duration_in_milliseconds}
+          statistics={
+            message.role === "assistant" ? (
+              <SavedAnswerStatistics message={message} contextLength={contextLength} />
+            ) : undefined
+          }
         />
       ))}
       {streamingAnswer ? (
@@ -180,14 +192,22 @@ function Messages({
             <p className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
               <span className="size-2 animate-pulse rounded-full bg-primary" aria-hidden />
               {isModelLoaded
-                ? "Thinking…"
+                ? "Waiting for the model…"
                 : "Loading the model on the Macs. The first answer can take a minute or two."}
             </p>
-          ) : streamingAnswer.text ? (
+          ) : streamingAnswer.text || streamingAnswer.reasoning ? (
             <ChatMessage
               role="assistant"
               content={streamingAnswer.text}
               isStreaming={streamingAnswer.phase === "streaming"}
+              reasoning={streamingAnswer.reasoning}
+              isThinking={streamingAnswer.phase === "streaming" && streamingAnswer.firstAnswerPieceAt === null}
+              thinkingDurationInMilliseconds={
+                streamingAnswer.firstPieceAt !== null && streamingAnswer.firstAnswerPieceAt !== null
+                  ? streamingAnswer.firstAnswerPieceAt - streamingAnswer.firstPieceAt
+                  : null
+              }
+              statistics={<StreamingAnswerStatistics answer={streamingAnswer} />}
             />
           ) : null}
           {streamingAnswer.phase === "failed" ? (

@@ -1,6 +1,8 @@
 """HTTP endpoints for the language model library.
 
     GET    /api/language-models           the library (any of the three language model permissions)
+    GET    /api/language-models/{id}      one model, with its copies on the Macs (same permissions)
+    GET    /api/language-models/search?query=…   MLX text models on Hugging Face (language_models.add)
     POST   /api/language-models/check     what Trinity finds out about a Hugging Face model; saves nothing
     POST   /api/language-models           add a model (language_models.add)
     DELETE /api/language-models/{id}      remove one (language_models.manage, or whoever added it)
@@ -22,11 +24,13 @@ from app.modules.language_models.dependencies import get_language_model_service
 from app.modules.language_models.schemas import (
     CopyPlanResponse,
     CopyReportRequest,
+    HuggingFaceSearchResult,
     InferenceEngineSettingsResponse,
     LanguageModelAddRequest,
     LanguageModelCheckRequest,
     LanguageModelCheckResponse,
     LanguageModelResponse,
+    SearchText,
 )
 from app.modules.language_models.service import LanguageModelService
 from app.modules.nodes.dependencies import get_agent_token
@@ -83,6 +87,15 @@ async def report_copies(
     await language_model_service.report_copies(node_id, agent_token, request)
 
 
+@router.get(
+    "/search",
+    response_model=list[HuggingFaceSearchResult],
+    dependencies=[Depends(require_permission(PermissionKey.LANGUAGE_MODELS_ADD))],
+)
+async def search_models(query: SearchText, language_model_service: LanguageModelServiceDependency):
+    return await language_model_service.search_models(query)
+
+
 @router.post(
     "/check",
     response_model=LanguageModelCheckResponse,
@@ -99,6 +112,13 @@ async def add_model(
     language_model_service: LanguageModelServiceDependency,
 ):
     return await language_model_service.add_model(request, current_user)
+
+
+@router.get("/{model_id}", response_model=LanguageModelResponse)
+async def get_model(
+    model_id: uuid.UUID, current_user: LanguageModelViewer, language_model_service: LanguageModelServiceDependency
+):
+    return await language_model_service.get_model(model_id, current_user)
 
 
 @router.delete("/{model_id}", status_code=status.HTTP_204_NO_CONTENT)

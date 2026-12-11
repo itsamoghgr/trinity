@@ -1,6 +1,6 @@
 """Keeps this Mac's language model files in step with the library.
 
-Every 30 seconds the node-agent asks the backend for this Mac's plan: the models it should have, and where
+Every 5 seconds the node-agent asks the backend for this Mac's plan: the models it should have, and where
 to get each one (Hugging Face, or another Mac over Thunderbolt). It downloads or copies one model at a time,
 exactly the revision the library checked, checks every file, then gives exo a model card for it so exo
 never asks Hugging Face itself (exo runs with EXO_OFFLINE). It reports how each model is going, and deletes
@@ -43,6 +43,8 @@ BYTES_IN_A_GIGABYTE = 1024**3
 DISK_KEPT_FREE_IN_BYTES = 20 * BYTES_IN_A_GIGABYTE
 # A failed download is tried again after this long (sooner when the plan names another source).
 RETRY_AFTER_IN_SECONDS = 10 * 60
+# While a model is downloading or copying, how often its progress goes to the backend.
+SECONDS_BETWEEN_PROGRESS_REPORTS = 2
 # Not needed to run a model with MLX: PyTorch originals and other formats some repositories also carry.
 SKIPPED_FOLDERS = ("original/", "metal/")
 # config.json names for the number of layers, in the order exo 1.0.71 reads them.
@@ -115,7 +117,8 @@ class LanguageModelFilesService:
                 was_failing = True
             except Exception:
                 logger.exception("language_model_files.check_failed")
-            await asyncio.sleep(self.interval_in_seconds)
+            # While a model is coming, its progress is reported every 2 seconds, so the portal follows it live.
+            await asyncio.sleep(SECONDS_BETWEEN_PROGRESS_REPORTS if self.work is not None else self.interval_in_seconds)
 
     async def follow_plan_once(self) -> None:
         plan = await self.repository.fetch_plan()

@@ -125,7 +125,18 @@ async function startAnswer(queryClient: QueryClient, conversationId: string, que
   }
   const controller = new AbortController()
   stopControllers.set(conversationId, controller)
-  let answer: StreamingAnswer = { conversationId, question, text: "", phase: "waiting", error: null }
+  let answer: StreamingAnswer = {
+    conversationId,
+    question,
+    reasoning: "",
+    text: "",
+    phase: "waiting",
+    error: null,
+    sentAt: performance.now(),
+    firstPieceAt: null,
+    firstAnswerPieceAt: null,
+    pieceCount: 0,
+  }
   setStreamingAnswer(conversationId, answer)
 
   try {
@@ -133,7 +144,16 @@ async function startAnswer(queryClient: QueryClient, conversationId: string, que
     // The title comes from the first message: the list shows it while the answer streams.
     void queryClient.invalidateQueries({ queryKey: conversationQueryKeys.list })
     for await (const piece of readAnswerPieces(body)) {
-      answer = { ...answer, text: answer.text + piece, phase: "streaming" }
+      const now = performance.now()
+      answer = {
+        ...answer,
+        reasoning: piece.kind === "reasoning" ? answer.reasoning + piece.text : answer.reasoning,
+        text: piece.kind === "answer" ? answer.text + piece.text : answer.text,
+        phase: "streaming",
+        firstPieceAt: answer.firstPieceAt ?? now,
+        firstAnswerPieceAt: piece.kind === "answer" ? (answer.firstAnswerPieceAt ?? now) : answer.firstAnswerPieceAt,
+        pieceCount: answer.pieceCount + 1,
+      }
       setStreamingAnswer(conversationId, answer)
     }
   } catch (error) {
@@ -152,8 +172,11 @@ async function startAnswer(queryClient: QueryClient, conversationId: string, que
   }
 }
 
-/** The pieces of text in OpenAI's server-sent events ("data: {...}" lines, each with choices[0].delta.content). */
-async function* readAnswerPieces(body: ReadableStream<Uint8Array>): AsyncGenerator<string> {
+/** A piece of the model's thinking (delta.reasoning_content) or of its answer (delta.content). */
+type AnswerPiece = { kind: "reasoning" | "answer"; text: string }
+
+/** The pieces in OpenAI's server-sent events ("data: {...}" lines, each with choices[0].delta). */
+async function* readAnswerPieces(body: ReadableStream<Uint8Array>): AsyncGenerator<AnswerPiece> {
   const reader = body.getReader()
   const decoder = new TextDecoder()
   let buffer = ""
@@ -178,7 +201,7 @@ async function* readAnswerPieces(body: ReadableStream<Uint8Array>): AsyncGenerat
   }
 }
 
-function readPiece(line: string): string | null {
+function readPiece(line: string): AnswerPiece | null {
   if (!line.startsWith("data:")) {
     return null
   }
@@ -188,14 +211,17 @@ function readPiece(line: string): string | null {
   }
   try {
     const event = JSON.parse(data) as {
-      choices?: { delta?: { content?: unknown } }[]
+      choices?: { delta?: { content?: unknown; reasoning_content?: unknown } }[]
       error?: { message?: string }
     }
     if (event.error?.message) {
       throw new Error(event.error.message)
     }
-    const content = event.choices?.[0]?.delta?.content
-    return typeof content === "string" ? content : null
+    const delta = event.choices?.[0]?.delta
+    if (typeof delta?.reasoning_content === "string" && delta.reasoning_content) {
+      return { kind: "reasoning", text: delta.reasoning_content }
+    }
+    return typeof delta?.content === "string" && delta.content ? { kind: "answer", text: delta.content } : null
   } catch (error) {
     if (error instanceof SyntaxError) {
       return null
