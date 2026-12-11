@@ -1,16 +1,13 @@
 "use client"
 
 import Link from "next/link"
-import { CheckIcon } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card"
-import { Progress } from "@/components/ui/progress"
 import { cn } from "@/lib/utils"
 
 import { useGettingStartedSteps } from "../home-hooks"
 
-/** A small box for new people until all three steps are done: how far they are, and the next step. */
+/** One thin strip for new people until all three steps are done: a dot per step, and the next one to do. */
 export function GettingStartedChecklist() {
   const steps = useGettingStartedSteps()
   if (!steps || steps.every((step) => step.isDone)) {
@@ -20,40 +17,32 @@ export function GettingStartedChecklist() {
   const doneCount = steps.filter((step) => step.isDone).length
 
   return (
-    <Card className="gap-4">
-      <CardHeader>
-        <CardTitle>Getting started</CardTitle>
-        <CardDescription>
-          {doneCount} of {steps.length} done
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <Progress value={(doneCount / steps.length) * 100} aria-label={`${doneCount} of ${steps.length} steps done`} />
-        <ol className="flex flex-col gap-1.5 text-sm">
-          {steps.map((step, index) => (
-            <li key={step.title} className="flex items-center gap-2">
-              <span
-                className={cn(
-                  "flex size-4.5 shrink-0 items-center justify-center rounded-full border text-[10px] font-semibold",
-                  step.isDone && "border-transparent bg-running text-white",
-                  step === nextStep && "border-primary text-primary"
-                )}
-              >
-                {step.isDone ? <CheckIcon className="size-3" /> : index + 1}
-              </span>
-              <span className={cn(step.isDone && "text-muted-foreground line-through", step === nextStep && "font-medium")}>
-                {step.title}
-              </span>
-            </li>
-          ))}
-        </ol>
-        <div className="flex flex-col gap-3 rounded-lg bg-primary/5 p-3">
-          <p className="text-xs text-muted-foreground">{nextStep.description}</p>
-          <Button asChild size="sm" className="self-start">
-            <Link href={nextStep.link.href}>{nextStep.link.label}</Link>
-          </Button>
-        </div>
-      </CardContent>
-    </Card>
+    <section
+      aria-label="Getting started"
+      className="flex flex-wrap items-center gap-x-4 gap-y-2 rounded-2xl border border-primary/25 bg-primary/5 px-4 py-2.5"
+    >
+      <ol className="flex items-center gap-1.5" aria-label={`${doneCount} of ${steps.length} steps done`}>
+        {steps.map((step) => (
+          <li
+            key={step.title}
+            title={step.title}
+            className={cn(
+              "h-1.5 w-6 rounded-full",
+              step.isDone ? "bg-primary" : step === nextStep ? "bg-primary/35" : "bg-muted-foreground/25"
+            )}
+          />
+        ))}
+      </ol>
+      <p className="min-w-0 flex-1 text-sm">
+        <span className="text-muted-foreground tabular-nums">
+          Getting started, {doneCount} of {steps.length} done. Next:
+        </span>{" "}
+        <span className="font-medium">{nextStep.title}</span>
+        <span className="hidden text-muted-foreground md:inline">. {nextStep.description}</span>
+      </p>
+      <Button asChild size="sm">
+        <Link href={nextStep.link.href}>{nextStep.link.label}</Link>
+      </Button>
+    </section>
   )
 }

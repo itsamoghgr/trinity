@@ -1,25 +1,26 @@
 import { GettingStartedChecklist } from "@/features/home/components/getting-started-checklist"
 import { Greeting } from "@/features/home/components/greeting"
+import { MacsLivePanel } from "@/features/home/components/macs-live-panel"
+import { ModelsInMemoryCard } from "@/features/home/components/models-in-memory-card"
+import { QuickLinksRow } from "@/features/home/components/quick-links-row"
 import { RunningInstances } from "@/features/home/components/running-instances"
-import { ToolCards } from "@/features/home/components/tool-cards"
-import { UsageSummary } from "@/features/home/components/usage-summary"
+import { TokenUsageCard } from "@/features/home/components/token-usage-card"
 
-/** Two columns on wide screens: instances and the tool cards on the left, stretched to the height of the
- * side column (getting started, usage) on the right, so neither leaves an empty gap. One column on narrow ones. */
+/** The Macs live at the top, then my tokens, the models in memory and my instances side by side, then a thin
+ * row of ways into the rest. The model parts show only for people who may use the models; the row of cards
+ * fits however many are left. */
 export default function HomePage() {
   return (
     <>
       <Greeting />
-      <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_20rem]">
-        <div className="flex min-w-0 flex-col gap-6">
-          <RunningInstances />
-          <ToolCards />
-        </div>
-        <div className="flex flex-col gap-6">
-          <GettingStartedChecklist />
-          <UsageSummary />
-        </div>
+      <GettingStartedChecklist />
+      <MacsLivePanel />
+      <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,19rem),1fr))] gap-6">
+        <TokenUsageCard />
+        <ModelsInMemoryCard />
+        <RunningInstances />
       </div>
+      <QuickLinksRow />
     </>
   )
 }
