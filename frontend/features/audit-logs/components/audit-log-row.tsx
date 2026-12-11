@@ -46,6 +46,8 @@ const ACTION_LABELS: Record<AuditAction, string> = {
   "system_settings.changed": "changed the",
   "language_model.added": "added the language model",
   "language_model.removed": "removed the language model",
+  "language_model.loaded": "loaded the language model",
+  "language_model.unloaded": "unloaded the language model",
 }
 
 function describeValue(value: unknown): string {

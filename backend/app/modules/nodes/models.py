@@ -21,6 +21,9 @@ class Node(CreatedAndUpdatedAtColumns, Base):
             "inference_engine_state IN ('not_installed', 'off', 'starting', 'running', 'failed')",
             name="inference_engine_state_allowed_values",
         ),
+        CheckConstraint(
+            "language_model_memory_in_gigabytes >= 0", name="language_model_memory_in_gigabytes_not_negative"
+        ),
     )
 
     id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
@@ -71,6 +74,13 @@ class Node(CreatedAndUpdatedAtColumns, Base):
     inference_engine_state: Mapped[str | None]
     inference_engine_version: Mapped[str | None]
     inference_engine_problem: Mapped[str | None]
+    # exo's own id for this Mac (its placements and state use it), as the node-agent last reported it.
+    inference_engine_node_id: Mapped[str | None]
+    # The Mac's address on the Thunderbolt cables, where the other Macs copy models from. None without cables.
+    thunderbolt_address: Mapped[str | None]
+    # Memory held by loaded language models on this Mac, kept like allocated_memory_in_gigabytes and in the same
+    # locked row: instances and models share what is free, first come, first served.
+    language_model_memory_in_gigabytes: Mapped[int] = mapped_column(server_default=text("0"))
 
 
 class NodeJoinCode(Base):

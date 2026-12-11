@@ -10,6 +10,8 @@ export type InferenceEngineStatus = {
   state: InferenceEngineState | null
   version: string | null
   problem: string | null
+  /** exo's own id for the Mac. */
+  exo_node_id: string | null
 }
 
 export type Node = {
@@ -38,6 +40,10 @@ export type Node = {
   /** Switched in the portal; the Mac's node-agent starts or stops exo to match within 30 seconds. */
   runs_language_models: boolean
   inference_engine: InferenceEngineStatus
+  /** Memory held by loaded language models; free_memory_in_gigabytes already leaves it out. */
+  language_model_memory_in_gigabytes: number
+  /** Where the other Macs copy models from over Thunderbolt; null without cables. */
+  thunderbolt_address: string | null
 }
 
 /** What an admin fills in for a Mac. The reserved amounts are kept free for macOS itself. */

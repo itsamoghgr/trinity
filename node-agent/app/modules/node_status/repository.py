@@ -48,6 +48,19 @@ class NodeStatusRepository:
         folder = self.tart_storage_folder if self.tart_storage_folder.exists() else Path.home()
         return shutil.disk_usage(folder).total
 
+    @staticmethod
+    def find_thunderbolt_address() -> str | None:
+        """The IPv4 address of the Thunderbolt Bridge (bridge0), which macOS sets up when Thunderbolt cables
+        join the Macs. None without cables, or when not on macOS."""
+        try:
+            result = subprocess.run(
+                ["ipconfig", "getifaddr", "bridge0"], capture_output=True, text=True, timeout=5, check=False
+            )
+        except (FileNotFoundError, subprocess.TimeoutExpired):
+            return None
+        address = result.stdout.strip()
+        return address if result.returncode == 0 and address else None
+
     def find_own_address(self) -> str | None:
         """The IP address this Mac uses to reach the backend: the one the backend can reach it on.
 

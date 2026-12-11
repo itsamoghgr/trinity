@@ -10,27 +10,44 @@ A model is added only when it is safe and Trinity can run it with exo:
     - all the Macs together have enough memory for it
 It is pinned to the revision it was checked at, so every Mac downloads exactly that.
 
+Copies: every Mac with language models switched on gets every model in the library on its disk (exo runs a
+model only from files on the Mac itself). One Mac downloads it from Hugging Face; the others copy it from a
+Mac that has it, over the Thunderbolt cables, which is much faster and loads the office internet once. A Mac
+the cables do not reach, or whose copy failed, downloads from Hugging Face itself. Each node-agent asks for
+its plan after every heartbeat and reports how its copies are going.
+
 Other modules call this service. They never use this module's repository or models directly.
 This module depends on the audit logs, nodes, system settings and users services.
 """
 
 import math
 import re
+import time
 import uuid
+from datetime import UTC, datetime, timedelta
 from typing import Any
+from urllib.parse import urlsplit
 
 from app.core.errors import InvalidRequestError, NotFoundError, PermissionDeniedError
 from app.modules.audit_logs.schemas import AuditAction
 from app.modules.audit_logs.service import AuditLogService
-from app.modules.language_models.models import LanguageModel
+from app.modules.language_models.models import LanguageModel, LanguageModelCopy
 from app.modules.language_models.repository import LanguageModelRepository
 from app.modules.language_models.schemas import (
+    CopyInstruction,
+    CopyPlanResponse,
+    CopyReportRequest,
+    CopySource,
+    CopyState,
     InferenceEngineSettingsResponse,
+    LanguageModelCopyResponse,
+    LanguageModelSummary,
     LanguageModelAddRequest,
     LanguageModelCheckRequest,
     LanguageModelCheckResponse,
     LanguageModelResponse,
 )
+from app.modules.nodes.schemas import NodeResponse, NodeStatus
 from app.modules.nodes.service import NodeService
 from app.modules.roles.schemas import PermissionKey
 from app.modules.system_settings.service import SystemSettingsService
@@ -56,6 +73,14 @@ WEIGHTS_FILE_SUFFIX = ".safetensors"
 PICKLE_FILE_SUFFIXES = (".bin", ".pt", ".pth", ".ckpt", ".pkl", ".pickle")
 
 
+# A ticket to copy a model from another Mac is good for this long; the plan hands out a new one every 30 seconds.
+COPY_TICKET_LIFETIME_IN_SECONDS = 6 * 60 * 60
+# A download that has not reported for this long counts as stopped (its Mac went away), so another Mac
+# no longer waits for it.
+DOWNLOAD_SILENCE_LIMIT = timedelta(minutes=5)
+LONGEST_PROBLEM_TEXT = 1000
+
+
 class LanguageModelService:
     def __init__(
         self,
@@ -78,8 +103,11 @@ class LanguageModelService:
             adder_id = language_model.added_by_user_id
             if adder_id is not None and adder_id not in adder_names:
                 adder_names[adder_id] = (await self.user_service.get_user(adder_id)).full_name
+        copies_by_model = await self._copy_responses_by_model()
         return [
-            self._to_response(language_model, adder_names.get(language_model.added_by_user_id), acting_user)
+            self._to_response(language_model, adder_names.get(language_model.added_by_user_id), acting_user).model_copy(
+                update={"copies": copies_by_model.get(language_model.id, [])}
+            )
             for language_model in language_models
         ]
 
@@ -134,6 +162,203 @@ class LanguageModelService:
             language_model.id,
             language_model.hugging_face_repository,
         )
+
+    async def get_model_summary(self, model_id: uuid.UUID) -> LanguageModelSummary:
+        language_model = await self.language_model_repository.get_model(model_id)
+        if language_model is None:
+            raise NotFoundError("Model not found.")
+        return LanguageModelSummary(
+            id=language_model.id,
+            hugging_face_repository=language_model.hugging_face_repository,
+            revision=language_model.revision,
+            estimated_memory_in_gigabytes=language_model.estimated_memory_in_gigabytes,
+        )
+
+    async def list_node_ids_with_ready_copy(self, model_id: uuid.UUID) -> set[uuid.UUID]:
+        """The Macs that have the whole model on disk, checked: only they can run it."""
+        return {
+            copy.node_id
+            for copy in await self.language_model_repository.list_copies_of_model(model_id)
+            if copy.state == CopyState.READY
+        }
+
+    # ── Copies on the Macs ──────────────────────────────────────────────────
+
+    async def plan_copies(self, node_id: uuid.UUID, agent_token: str | None) -> CopyPlanResponse:
+        """For a Mac's node-agent, with its agent token: the models it should have, and where to get each."""
+        this_node = await self.node_service.authenticate_agent(node_id, agent_token)
+        language_models = await self.language_model_repository.list_models()
+        keep = [
+            CopyInstruction(
+                hugging_face_repository=language_model.hugging_face_repository,
+                revision=language_model.revision,
+                source=CopySource.WAIT,
+            )
+            for language_model in language_models
+        ]
+        if not this_node.runs_language_models:
+            return CopyPlanResponse(copies=[], keep=keep)
+
+        nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+        own_copies = {
+            copy.language_model_id: copy
+            for copy in await self.language_model_repository.list_copies_on_node_for_update(node_id)
+        }
+        all_copies = await self.language_model_repository.list_copies()
+        instructions: list[CopyInstruction] = []
+        for language_model in language_models:
+            copy = own_copies.get(language_model.id)
+            if copy is None:
+                copy = await self.language_model_repository.add_copy(
+                    LanguageModelCopy(language_model_id=language_model.id, node_id=node_id, state=CopyState.WAITING)
+                )
+            other_copies = [
+                other_copy
+                for other_copy in all_copies
+                if other_copy.language_model_id == language_model.id and other_copy.node_id != node_id
+            ]
+            instruction = await self._choose_source(language_model, copy, other_copies, this_node, nodes_by_id)
+            if copy.state != CopyState.READY and instruction.source != CopySource.WAIT:
+                copy.source = instruction.source.value
+                copy.source_node_id = (
+                    self._node_id_of_copy_url(instruction.copy_url, nodes_by_id)
+                    if instruction.source == CopySource.MAC
+                    else None
+                )
+                await self.language_model_repository.save_copy(copy)
+            instructions.append(instruction)
+        return CopyPlanResponse(copies=instructions, keep=keep)
+
+    async def report_copies(self, node_id: uuid.UUID, agent_token: str | None, request: CopyReportRequest) -> None:
+        """For a Mac's node-agent, with its agent token: how its copies are going. Unknown models are ignored."""
+        await self.node_service.authenticate_agent(node_id, agent_token)
+        models_by_repository = {
+            language_model.hugging_face_repository: language_model
+            for language_model in await self.language_model_repository.list_models()
+        }
+        own_copies = {
+            copy.language_model_id: copy
+            for copy in await self.language_model_repository.list_copies_on_node_for_update(node_id)
+        }
+        for report in request.copies:
+            language_model = models_by_repository.get(report.hugging_face_repository)
+            if language_model is None:
+                continue
+            copy = own_copies.get(language_model.id)
+            if copy is None:
+                copy = await self.language_model_repository.add_copy(
+                    LanguageModelCopy(language_model_id=language_model.id, node_id=node_id)
+                )
+            copy.state = report.state.value
+            copy.bytes_done = report.bytes_done
+            copy.bytes_total = report.bytes_total
+            copy.problem = (report.problem or "")[:LONGEST_PROBLEM_TEXT] or None
+            # Saved even when nothing changed, so updated_at says the Mac is still at it.
+            copy.updated_at = datetime.now(UTC)
+            await self.language_model_repository.save_copy(copy)
+
+    async def _choose_source(
+        self,
+        language_model: LanguageModel,
+        copy: LanguageModelCopy,
+        other_copies: list[LanguageModelCopy],
+        this_node: NodeResponse,
+        nodes_by_id: dict[uuid.UUID, NodeResponse],
+    ) -> CopyInstruction:
+        instruction = CopyInstruction(
+            hugging_face_repository=language_model.hugging_face_repository,
+            revision=language_model.revision,
+            source=CopySource.HUGGING_FACE,
+        )
+        if copy.state == CopyState.READY:
+            return instruction
+        # A copy over Thunderbolt that failed (for example, no cable to that Mac) is downloaded instead.
+        copying_failed = copy.state == CopyState.FAILED and copy.source == CopySource.MAC
+        if this_node.thunderbolt_address is None or copying_failed:
+            return instruction
+
+        def is_reachable(node_id: uuid.UUID) -> bool:
+            node = nodes_by_id.get(node_id)
+            return (
+                node is not None
+                and node.status != NodeStatus.OFFLINE
+                and node.runs_language_models
+                and node.thunderbolt_address is not None
+            )
+
+        ready_sources = [
+            other_copy
+            for other_copy in other_copies
+            if other_copy.state == CopyState.READY and is_reachable(other_copy.node_id)
+        ]
+        if ready_sources:
+            first_source = min(ready_sources, key=lambda other: nodes_by_id[other.node_id].name)
+            source_node = nodes_by_id[first_source.node_id]
+            return await self._copy_from(instruction, source_node)
+
+        now = datetime.now(UTC)
+        someone_is_downloading = any(
+            other_copy.state == CopyState.DOWNLOADING
+            and is_reachable(other_copy.node_id)
+            and now - other_copy.updated_at < DOWNLOAD_SILENCE_LIMIT
+            for other_copy in other_copies
+        )
+        if someone_is_downloading:
+            return instruction.model_copy(update={"source": CopySource.WAIT})
+        # Nobody has it or is getting it: the first Mac by name (of those the cables reach, whose own try has
+        # not failed) downloads it, and the others wait to copy it from that one.
+        failed_node_ids = {other_copy.node_id for other_copy in other_copies if other_copy.state == CopyState.FAILED}
+        candidates = [this_node] + [
+            node
+            for node in nodes_by_id.values()
+            if node.id != this_node.id and is_reachable(node.id) and node.id not in failed_node_ids
+        ]
+        first_node = min(candidates, key=lambda node: node.name)
+        if first_node.id != this_node.id:
+            return instruction.model_copy(update={"source": CopySource.WAIT})
+        return instruction
+
+    async def _copy_from(self, instruction: CopyInstruction, source_node: NodeResponse) -> CopyInstruction:
+        folder_name = instruction.hugging_face_repository.replace("/", "--")
+        expires_at = int(time.time()) + COPY_TICKET_LIFETIME_IN_SECONDS
+        ticket = await self.node_service.sign_for_node(
+            source_node.id, copy_ticket_message(folder_name, instruction.revision, expires_at)
+        )
+        port = urlsplit(source_node.agent_url).port or 80
+        return instruction.model_copy(
+            update={
+                "source": CopySource.MAC,
+                "copy_url": f"http://{source_node.thunderbolt_address}:{port}/language-model-files/{folder_name}",
+                "copy_ticket": ticket,
+                "copy_ticket_expires_at": expires_at,
+            }
+        )
+
+    @staticmethod
+    def _node_id_of_copy_url(copy_url: str | None, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> uuid.UUID | None:
+        host = urlsplit(copy_url or "").hostname
+        return next((node.id for node in nodes_by_id.values() if node.thunderbolt_address == host), None)
+
+    async def _copy_responses_by_model(self) -> dict[uuid.UUID, list[LanguageModelCopyResponse]]:
+        node_names = {node.id: node.name for node in await self.node_service.list_nodes()}
+        copies_by_model: dict[uuid.UUID, list[LanguageModelCopyResponse]] = {}
+        for copy in await self.language_model_repository.list_copies():
+            copies_by_model.setdefault(copy.language_model_id, []).append(
+                LanguageModelCopyResponse(
+                    node_id=copy.node_id,
+                    node_name=node_names.get(copy.node_id, "—"),
+                    state=CopyState(copy.state),
+                    source=CopySource(copy.source) if copy.source else None,
+                    source_node_name=node_names.get(copy.source_node_id) if copy.source_node_id else None,
+                    bytes_done=copy.bytes_done,
+                    bytes_total=copy.bytes_total,
+                    problem=copy.problem,
+                    updated_at=copy.updated_at,
+                )
+            )
+        for copies in copies_by_model.values():
+            copies.sort(key=lambda copy: copy.node_name)
+        return copies_by_model
 
     async def get_inference_engine_settings(
         self, node_id: uuid.UUID, agent_token: str | None
@@ -346,3 +571,8 @@ class LanguageModelService:
             can_be_removed_by_me=self._may_remove(language_model, acting_user),
             created_at=language_model.created_at,
         )
+
+
+def copy_ticket_message(folder_name: str, revision: str, expires_at: int) -> str:
+    """What a copy ticket signs. The node-agent builds the same text to check it (language_model_files)."""
+    return f"copy:{folder_name}:{revision}:{expires_at}"

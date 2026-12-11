@@ -37,6 +37,7 @@ class NodeStatusService:
             agent_version=AGENT_VERSION,
             address=self.node_status_repository.find_own_address(),
             instance_network=self.node_status_repository.read_instance_network(),
+            thunderbolt_address=self.node_status_repository.find_thunderbolt_address(),
         )
 
     async def send_heartbeats_forever(self) -> None:

@@ -19,3 +19,5 @@ class NodeStatusResponse(BaseModel):
     instance_network: str = "private"
     # exo, which runs language models on this Mac. Only in heartbeats, not in GET /status.
     inference_engine: InferenceEngineStatusResponse | None = None
+    # This Mac's address on its Thunderbolt Bridge, where the other Macs copy models from. None without cables.
+    thunderbolt_address: str | None = None

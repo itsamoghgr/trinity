@@ -1,0 +1,391 @@
+"""Business rules for running language models: loading them with exo, unloading them, and keeping the memory
+they hold in step with what exo really runs.
+
+Loading: exo proposes placements (on one Mac, or split across several) only among the Macs that are
+switched on, run exo, and have the model on disk. Trinity picks the one with the fewest Macs and takes its
+memory on each Mac from the same ledger instances use (NodeService), first come, first served. When no
+placement fits, the answer is "busy, try again later". Each Mac's share is exo's figure for the weights
+plus room for MLX's working memory and conversations.
+
+Every minute (celery-beat) the loads are compared with exo's own state: a model exo no longer runs (its
+Mac was switched off, exo restarted, the Mac went offline) gives its memory back, a model exo failed to load
+is unloaded, and a model nobody used for the time set in Settings › System is unloaded.
+
+Other modules call this service. They never use this module's repository or models directly.
+This module depends on the audit logs, language models, nodes, system settings and users services.
+"""
+
+import math
+import uuid
+from datetime import UTC, datetime, timedelta
+from typing import Any
+
+from app.core.errors import ConflictError, ExternalServiceError, NotFoundError
+from app.core.logging import get_logger
+from app.modules.audit_logs.schemas import AuditAction, AuditActor
+from app.modules.audit_logs.service import AuditLogService
+from app.modules.inference.models import LanguageModelLoad, LanguageModelLoadShare
+from app.modules.inference.repository import InferenceRepository
+from app.modules.inference.schemas import (
+    LanguageModelLoadResponse,
+    LoadShareResponse,
+    LoadState,
+    UnloadReason,
+)
+from app.modules.language_models.service import LanguageModelService
+from app.modules.nodes.schemas import InferenceEngineState, NodeResponse, NodeStatus
+from app.modules.nodes.service import NodeService
+from app.modules.system_settings.service import SystemSettingsService
+from app.modules.users.service import UserService
+
+logger = get_logger(__name__)
+
+BYTES_IN_A_GIGABYTE = 1024**3
+# On top of exo's figure for a Mac's share of the weights: 10% for MLX's own working memory, and 2 GB for
+# conversations (the KV cache), like the library's estimate.
+MEMORY_OVERHEAD_FRACTION = 0.10
+MEMORY_FOR_CONVERSATIONS_IN_GIGABYTES = 2
+# exo shows a new instance in its state within moments; until then a missing one is not a lost one.
+TIME_FOR_EXO_TO_SHOW_A_NEW_LOAD = timedelta(minutes=2)
+# How long exo may take to read a model into memory before it counts as failed.
+LONGEST_LOADING_TIME = timedelta(minutes=30)
+
+BUSY_MESSAGE = (
+    "Busy: the Macs that have {model} do not have enough free memory for it right now "
+    "(instances and other models are using it). Try again later."
+)
+READY_RUNNER_STATUSES = {"RunnerReady", "RunnerRunning"}
+FAILED_RUNNER_STATUSES = {"RunnerFailed"}
+
+
+class InferenceService:
+    def __init__(
+        self,
+        inference_repository: InferenceRepository,
+        language_model_service: LanguageModelService,
+        node_service: NodeService,
+        system_settings_service: SystemSettingsService,
+        user_service: UserService,
+        audit_log_service: AuditLogService,
+    ) -> None:
+        self.inference_repository = inference_repository
+        self.language_model_service = language_model_service
+        self.node_service = node_service
+        self.system_settings_service = system_settings_service
+        self.user_service = user_service
+        self.audit_log_service = audit_log_service
+
+    async def list_loads(self) -> list[LanguageModelLoadResponse]:
+        nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+        return [await self._to_response(load, nodes_by_id) for load in await self.inference_repository.list_loads()]
+
+    async def ensure_model_is_not_loaded(self, model_id: uuid.UUID) -> None:
+        """Before a model leaves the library."""
+        if await self.inference_repository.find_load_of_model(model_id) is not None:
+            raise ConflictError("This model is loaded. Unload it first, then remove it.")
+
+    # ── Loading ─────────────────────────────────────────────────────────────
+
+    async def load_model(self, model_id: uuid.UUID, actor: AuditActor) -> LanguageModelLoadResponse:
+        language_model = await self.language_model_service.get_model_summary(model_id)
+        if await self.inference_repository.find_load_of_model(model_id) is not None:
+            raise ConflictError(f"{language_model.hugging_face_repository} is already loaded.")
+
+        nodes = await self._nodes_that_can_run(model_id)
+        if not nodes:
+            raise ConflictError(
+                f"No Mac can run {language_model.hugging_face_repository} yet. It runs on Macs with language "
+                "models switched on, exo running, and the model's copy ready (see the Models page)."
+            )
+        nodes_by_exo_id = {node.inference_engine.exo_node_id: node for node in nodes}
+        asked_node = max(nodes, key=lambda node: node.free_memory_in_gigabytes)
+        query = [("model_id", language_model.hugging_face_repository)] + [
+            ("node_ids", exo_node_id) for exo_node_id in nodes_by_exo_id
+        ]
+        answer = await self.node_service.ask_inference_engine(asked_node.id, "GET", "instance/previews", query)
+
+        for placement in self._usable_placements(answer, nodes_by_exo_id):
+            memory_by_node = placement["memory_by_node"]
+            if not await self.node_service.reserve_language_model_memory(memory_by_node):
+                continue
+            # If exo refuses, the request fails and its transaction (with the reservation) is rolled back.
+            await self.node_service.ask_inference_engine(
+                asked_node.id, "POST", "instance", json={"instance": placement["instance"]}
+            )
+            load = await self.inference_repository.add_load(
+                LanguageModelLoad(
+                    language_model_id=model_id,
+                    exo_instance_id=placement["exo_instance_id"],
+                    state=LoadState.LOADING.value,
+                    sharding=placement["sharding"],
+                    instance_kind=placement["instance_kind"],
+                    loaded_by_user_id=actor.id if actor else None,
+                    shares=[
+                        LanguageModelLoadShare(node_id=node_id, memory_in_gigabytes=memory_in_gigabytes)
+                        for node_id, memory_in_gigabytes in memory_by_node.items()
+                    ],
+                )
+            )
+            nodes_by_id = {node.id: node for node in nodes}
+            await self.audit_log_service.record(
+                actor,
+                AuditAction.LANGUAGE_MODEL_LOADED,
+                model_id,
+                language_model.hugging_face_repository,
+                {
+                    "macs": sorted(nodes_by_id[node_id].name for node_id in memory_by_node),
+                    "memory_in_gigabytes": sum(memory_by_node.values()),
+                    "sharding": placement["sharding"],
+                },
+            )
+            return await self._to_response(load, nodes_by_id)
+
+        raise ConflictError(BUSY_MESSAGE.format(model=language_model.hugging_face_repository))
+
+    async def _nodes_that_can_run(self, model_id: uuid.UUID) -> list[NodeResponse]:
+        node_ids_with_copy = await self.language_model_service.list_node_ids_with_ready_copy(model_id)
+        return [
+            node
+            for node in await self.node_service.list_nodes()
+            if node.id in node_ids_with_copy
+            and node.runs_language_models
+            and node.status == NodeStatus.ONLINE
+            and node.inference_engine.state == InferenceEngineState.RUNNING
+            and node.inference_engine.exo_node_id
+        ]
+
+    @staticmethod
+    def _usable_placements(answer: dict[str, Any], nodes_by_exo_id: dict[str, NodeResponse]) -> list[dict[str, Any]]:
+        """exo's placements that use only the given Macs, best first: the fewest Macs, then RDMA (MlxJaccl)
+        and splitting every layer (Tensor), which are faster across Macs connected with Thunderbolt 5."""
+        placements: dict[tuple, dict[str, Any]] = {}
+        for preview in answer.get("previews") or []:
+            instance = preview.get("instance")
+            memory_delta_by_node = preview.get("memory_delta_by_node") or {}
+            if preview.get("error") or not isinstance(instance, dict) or not memory_delta_by_node:
+                continue
+            if any(exo_node_id not in nodes_by_exo_id for exo_node_id in memory_delta_by_node):
+                continue
+            memory_by_node = {
+                nodes_by_exo_id[exo_node_id].id: share_in_gigabytes(delta_in_bytes)
+                for exo_node_id, delta_in_bytes in memory_delta_by_node.items()
+            }
+            instance_body = next(iter(instance.values()), {})
+            placement = {
+                "instance": instance,
+                "exo_instance_id": str(instance_body.get("instanceId", "")),
+                "sharding": str(preview.get("sharding", "")),
+                "instance_kind": str(preview.get("instance_meta", "")),
+                "memory_by_node": memory_by_node,
+            }
+            if not placement["exo_instance_id"]:
+                continue
+            preference = (
+                len(memory_by_node),
+                0 if placement["instance_kind"] == "MlxJaccl" else 1,
+                0 if placement["sharding"] == "Tensor" else 1,
+                sum(memory_by_node.values()),
+            )
+            placements.setdefault(preference + tuple(sorted(str(node_id) for node_id in memory_by_node)), placement)
+        return [placements[key] for key in sorted(placements)]
+
+    # ── Unloading ───────────────────────────────────────────────────────────
+
+    async def unload(self, load_id: uuid.UUID, actor: AuditActor) -> None:
+        """Unloads a model by hand: exo frees its memory on every Mac, and the ledger gets it back."""
+        load = await self.inference_repository.get_load_for_update(load_id)
+        if load is None:
+            raise NotFoundError("This model is not loaded.")
+        nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+        try:
+            await self._ask_exo_to_unload(load, nodes_by_id)
+        except ExternalServiceError:
+            if await self._exo_still_runs(load, nodes_by_id):
+                raise
+        await self._forget(load, actor, UnloadReason.BY_HAND)
+
+    async def _ask_exo_to_unload(self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> None:
+        node = self._a_running_node_of(load, nodes_by_id) or self._any_running_node(nodes_by_id)
+        if node is None:
+            raise ExternalServiceError("No Mac with exo running answers, so the model cannot be unloaded now.")
+        await self.node_service.ask_inference_engine(node.id, "DELETE", f"instance/{load.exo_instance_id}")
+
+    async def _exo_still_runs(self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> bool:
+        state = await self._read_exo_state(nodes_by_id)
+        return state is None or load.exo_instance_id in (state.get("instances") or {})
+
+    async def _forget(self, load: LanguageModelLoad, actor: AuditActor, reason: UnloadReason) -> None:
+        """Gives the load's memory back to its Macs and removes it. exo has already let go of it."""
+        language_model = await self.language_model_service.get_model_summary(load.language_model_id)
+        await self.node_service.release_language_model_memory(
+            {share.node_id: share.memory_in_gigabytes for share in load.shares}
+        )
+        await self.inference_repository.delete_load(load)
+        logger.info("inference.unloaded", model=language_model.hugging_face_repository, reason=reason.value)
+        await self.audit_log_service.record(
+            actor,
+            AuditAction.LANGUAGE_MODEL_UNLOADED,
+            language_model.id,
+            language_model.hugging_face_repository,
+            {"reason": reason.value},
+        )
+
+    # ── Scheduled checks ────────────────────────────────────────────────────
+
+    async def run_scheduled_checks(self) -> None:
+        """Every minute: follows exo's state, and unloads models that failed, lost their exo, or sat idle."""
+        loads = await self.inference_repository.list_loads_for_update()
+        if not loads:
+            return
+        nodes_by_id = {node.id: node for node in await self.node_service.list_nodes()}
+        exo_state = await self._read_exo_state(nodes_by_id)
+        idle_unload_minutes = await self.system_settings_service.get_language_model_idle_unload_minutes()
+        now = datetime.now(UTC)
+
+        for load in loads:
+            if self._lost_its_engine(load, nodes_by_id):
+                await self._unload_quietly(load, nodes_by_id, UnloadReason.ENGINE_STOPPED)
+                continue
+            if exo_state is None:
+                continue  # exo could not be asked this time; nothing is concluded from that
+            exo_instance = (exo_state.get("instances") or {}).get(load.exo_instance_id)
+            if exo_instance is None:
+                if now - load.loaded_at > TIME_FOR_EXO_TO_SHOW_A_NEW_LOAD:
+                    await self._forget(load, None, UnloadReason.ENGINE_STOPPED)
+                continue
+            runner_statuses = self._runner_statuses(exo_instance, exo_state)
+            if any(status in FAILED_RUNNER_STATUSES for status, _ in runner_statuses):
+                await self._unload_quietly(load, nodes_by_id, UnloadReason.FAILED)
+                continue
+            if runner_statuses and all(status in READY_RUNNER_STATUSES for status, _ in runner_statuses):
+                if load.state != LoadState.READY:
+                    load.state = LoadState.READY.value
+                    # The idle time counts from when the model became usable.
+                    load.last_used_at = now
+                    load.layers_loaded = load.total_layers
+            else:
+                self._follow_loading_progress(load, runner_statuses)
+                if now - load.loaded_at > LONGEST_LOADING_TIME:
+                    await self._unload_quietly(load, nodes_by_id, UnloadReason.FAILED)
+                    continue
+            if (
+                load.state == LoadState.READY
+                and idle_unload_minutes is not None
+                and now - load.last_used_at > timedelta(minutes=idle_unload_minutes)
+            ):
+                await self._unload_quietly(load, nodes_by_id, UnloadReason.IDLE)
+                continue
+            await self.inference_repository.save_load(load)
+
+    async def _unload_quietly(
+        self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse], reason: UnloadReason
+    ) -> None:
+        """Done by Trinity itself: exo is asked to let go where it can, and the memory is given back either way,
+        because a model whose exo stopped holds no memory any more."""
+        try:
+            await self._ask_exo_to_unload(load, nodes_by_id)
+        except ExternalServiceError as error:
+            logger.warning("inference.unload_request_failed", exo_instance_id=load.exo_instance_id, error=str(error))
+        await self._forget(load, None, reason)
+
+    @staticmethod
+    def _lost_its_engine(load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> bool:
+        """One of its Macs no longer runs exo: switched off, exo restarted or failed, or the Mac went offline."""
+        for share in load.shares:
+            node = nodes_by_id.get(share.node_id)
+            if (
+                node is None
+                or not node.runs_language_models
+                or node.status == NodeStatus.OFFLINE
+                or node.inference_engine.state not in {InferenceEngineState.RUNNING, None}
+            ):
+                return True
+        return False
+
+    @staticmethod
+    def _runner_statuses(exo_instance: dict[str, Any], exo_state: dict[str, Any]) -> list[tuple[str, dict]]:
+        """exo's status of each part of the model (one runner per Mac), as (status name, details)."""
+        instance_body = next(iter(exo_instance.values()), {}) if exo_instance else {}
+        node_to_runner = (instance_body.get("shardAssignments") or {}).get("nodeToRunner") or {}
+        runners = exo_state.get("runners") or {}
+        statuses = []
+        for runner_id in node_to_runner.values():
+            runner = runners.get(runner_id)
+            if isinstance(runner, dict) and runner:
+                name, details = next(iter(runner.items()))
+                statuses.append((name, details if isinstance(details, dict) else {}))
+        return statuses
+
+    @staticmethod
+    def _follow_loading_progress(load: LanguageModelLoad, runner_statuses: list[tuple[str, dict]]) -> None:
+        loading = [details for status, details in runner_statuses if status == "RunnerLoading"]
+        if loading:
+            load.layers_loaded = sum(int(details.get("layersLoaded") or 0) for details in loading)
+            load.total_layers = sum(int(details.get("totalLayers") or 0) for details in loading) or None
+
+    async def _read_exo_state(self, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> dict[str, Any] | None:
+        """exo's state, which every Mac in the cluster shares, from the first Mac that answers."""
+        for node in nodes_by_id.values():
+            if self._runs_exo(node):
+                try:
+                    return await self.node_service.ask_inference_engine(node.id, "GET", "state")
+                except ExternalServiceError as error:
+                    logger.warning("inference.state_unreadable", node=node.name, error=str(error))
+        return None
+
+    def _a_running_node_of(
+        self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]
+    ) -> NodeResponse | None:
+        for share in load.shares:
+            node = nodes_by_id.get(share.node_id)
+            if node is not None and self._runs_exo(node):
+                return node
+        return None
+
+    def _any_running_node(self, nodes_by_id: dict[uuid.UUID, NodeResponse]) -> NodeResponse | None:
+        return next((node for node in nodes_by_id.values() if self._runs_exo(node)), None)
+
+    @staticmethod
+    def _runs_exo(node: NodeResponse) -> bool:
+        return (
+            node.runs_language_models
+            and node.status != NodeStatus.OFFLINE
+            and node.inference_engine.state == InferenceEngineState.RUNNING
+        )
+
+    async def _to_response(
+        self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]
+    ) -> LanguageModelLoadResponse:
+        language_model = await self.language_model_service.get_model_summary(load.language_model_id)
+        loaded_by_full_name = None
+        if load.loaded_by_user_id is not None:
+            loaded_by_full_name = (await self.user_service.get_user(load.loaded_by_user_id)).full_name
+        return LanguageModelLoadResponse(
+            id=load.id,
+            language_model_id=load.language_model_id,
+            hugging_face_repository=language_model.hugging_face_repository,
+            state=LoadState(load.state),
+            sharding=load.sharding,
+            instance_kind=load.instance_kind,
+            layers_loaded=load.layers_loaded,
+            total_layers=load.total_layers,
+            shares=[
+                LoadShareResponse(
+                    node_id=share.node_id,
+                    node_name=nodes_by_id[share.node_id].name if share.node_id in nodes_by_id else "—",
+                    memory_in_gigabytes=share.memory_in_gigabytes,
+                )
+                for share in load.shares
+            ],
+            loaded_by_full_name=loaded_by_full_name,
+            loaded_at=load.loaded_at,
+            last_used_at=load.last_used_at,
+        )
+
+
+def share_in_gigabytes(weights_share_in_bytes: int) -> int:
+    """The memory a model holds on one Mac: exo's figure for its share of the weights, plus overhead."""
+    return (
+        math.ceil(max(0, weights_share_in_bytes) * (1 + MEMORY_OVERHEAD_FRACTION) / BYTES_IN_A_GIGABYTE)
+        + MEMORY_FOR_CONVERSATIONS_IN_GIGABYTES
+    )

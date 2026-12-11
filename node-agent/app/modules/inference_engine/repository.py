@@ -125,6 +125,10 @@ class InferenceEngineRepository:
             f"EXO_LIBP2P_NAMESPACE={cluster_key}\n"
             f"EXO_DEFAULT_MODELS_DIR={self.language_models_folder}\n"
             f"HF_HOME={self.hugging_face_folder}\n"
+            "# exo never downloads: the node-agent puts each model here, at the revision Trinity checked.\n"
+            "EXO_OFFLINE=true\n"
+            "# exo's own files, including the model cards the node-agent writes for it.\n"
+            f"EXO_HOME={self.folder / 'home'}\n"
         )
         self.language_models_folder.mkdir(parents=True, exist_ok=True)
         return self._write_private_file(self.settings_file, contents)

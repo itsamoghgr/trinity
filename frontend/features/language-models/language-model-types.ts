@@ -18,6 +18,23 @@ export type LanguageModel = {
   added_by_full_name: string | null
   can_be_removed_by_me: boolean
   created_at: string
+  /** On each Mac with language models switched on. */
+  copies: LanguageModelCopy[]
+}
+
+/** A model on one Mac's disk, or on its way there. */
+export type LanguageModelCopy = {
+  node_id: string
+  node_name: string
+  /** waiting: for another Mac to finish downloading it, to copy it from that one. */
+  state: "waiting" | "downloading" | "copying" | "ready" | "failed"
+  /** hugging_face, or mac: copied from another Mac over Thunderbolt. */
+  source: "hugging_face" | "mac" | null
+  source_node_name: string | null
+  bytes_done: number
+  bytes_total: number | null
+  problem: string | null
+  updated_at: string
 }
 
 /** What Trinity found out about a Hugging Face model before adding it. */

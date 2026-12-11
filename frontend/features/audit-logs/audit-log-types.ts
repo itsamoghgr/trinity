@@ -41,6 +41,8 @@ export type AuditAction =
   | "system_settings.changed"
   | "language_model.added"
   | "language_model.removed"
+  | "language_model.loaded"
+  | "language_model.unloaded"
 
 export type AuditLogEntry = {
   id: string

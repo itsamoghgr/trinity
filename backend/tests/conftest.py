@@ -28,6 +28,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs
 
 import jwt
 import pytest
@@ -81,10 +82,15 @@ from app.modules.audit_logs.dependencies import get_audit_log_repository, get_au
 from app.modules.auth import service as auth_service_module  # noqa: E402
 from app.modules.auth.dependencies import get_auth_repository, get_auth_service  # noqa: E402
 from app.modules.auth.repository import AuthRepository  # noqa: E402
+from app.modules.inference.dependencies import get_inference_repository, get_inference_service  # noqa: E402
+from app.modules.inference.service import InferenceService  # noqa: E402
 from app.modules.instances.dependencies import get_instance_repository, get_instance_service  # noqa: E402
 from app.modules.instances.models import Instance, InstanceImage, InstanceSshKey  # noqa: E402
 from app.modules.instances.service import InstanceService  # noqa: E402
-from app.modules.language_models.dependencies import get_language_model_repository  # noqa: E402
+from app.modules.language_models.dependencies import (  # noqa: E402
+    get_language_model_repository,
+    get_language_model_service,
+)
 from app.modules.language_models.repository import LanguageModelRepository  # noqa: E402
 from app.modules.nodes.dependencies import get_node_repository, get_node_service  # noqa: E402
 from app.modules.nodes.models import Node  # noqa: E402
@@ -94,6 +100,10 @@ from app.modules.roles.dependencies import get_role_repository, get_role_service
 from app.modules.roles.models import Role  # noqa: E402
 from app.modules.ssh_keys.dependencies import get_ssh_key_repository, get_ssh_key_service  # noqa: E402
 from app.modules.ssh_keys.models import SshKey  # noqa: E402
+from app.modules.system_settings.dependencies import (  # noqa: E402
+    get_system_settings_repository,
+    get_system_settings_service,
+)
 from app.modules.users.dependencies import get_user_repository, get_user_service  # noqa: E402
 from app.modules.users.models import User, UserStatus  # noqa: E402
 from app.worker import celery_app  # noqa: E402
@@ -139,6 +149,87 @@ class FakeAuthRepository(AuthRepository):
         self.deleted_user_ids.append(user_id)
 
 
+class FakeExo:
+    """Stands in for exo's API, which every Mac's node-agent passes requests to. One cluster for all Macs.
+
+    Placements: one per Mac (the whole model there) and one per pair of Macs (half each), each with
+    weights_in_bytes as exo's figure for the weights.
+    """
+
+    def __init__(self) -> None:
+        self.weights_in_bytes = 4 * 1024**3
+        self.instances: dict[str, dict[str, Any]] = {}
+        self.runners: dict[str, dict[str, Any]] = {}
+        self.requests: list[tuple[str, str]] = []
+
+    def handle(self, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
+        route, _, query_text = path.partition("?")
+        self.requests.append((method, route))
+        query = parse_qs(query_text)
+        if method == "GET" and route == "instance/previews":
+            return {"previews": self._previews(query["model_id"][0], query.get("node_ids", []))}
+        if method == "POST" and route == "instance":
+            body = next(iter(json["instance"].values()))
+            self.instances[body["instanceId"]] = json["instance"]
+            for runner_id in body["shardAssignments"]["nodeToRunner"].values():
+                self.runners[runner_id] = {"RunnerLoading": {"layersLoaded": 3, "totalLayers": 36}}
+            return {"message": "Command received."}
+        if method == "DELETE" and route.startswith("instance/"):
+            return {} if self.drop(route.removeprefix("instance/")) else None
+        if method == "GET" and route == "state":
+            return {"instances": self.instances, "runners": self.runners}
+        return None
+
+    def _previews(self, model_id: str, exo_node_ids: list[str]) -> list[dict[str, Any]]:
+        groups = [[node_id] for node_id in exo_node_ids] + [
+            [first, second] for index, first in enumerate(exo_node_ids) for second in exo_node_ids[index + 1 :]
+        ]
+        previews: list[dict[str, Any]] = [{"model_id": model_id, "sharding": "Tensor", "instance_meta": "MlxJaccl",
+                                           "instance": None, "memory_delta_by_node": None, "error": "No RDMA"}]
+        for group in groups:
+            instance_id = "instance-" + "-".join(group)
+            previews.append(
+                {
+                    "model_id": model_id,
+                    "sharding": "Pipeline",
+                    "instance_meta": "MlxRing",
+                    "instance": {
+                        "MlxRingInstance": {
+                            "instanceId": instance_id,
+                            "shardAssignments": {
+                                "modelId": model_id,
+                                "nodeToRunner": {node_id: f"runner-{instance_id}-{node_id}" for node_id in group},
+                            },
+                        }
+                    },
+                    "memory_delta_by_node": {node_id: self.weights_in_bytes // len(group) for node_id in group},
+                    "error": None,
+                }
+            )
+        return previews
+
+    def _runner_ids(self, instance_id: str) -> list[str]:
+        body = next(iter(self.instances[instance_id].values()))
+        return list(body["shardAssignments"]["nodeToRunner"].values())
+
+    def make_ready(self, instance_id: str) -> None:
+        for runner_id in self._runner_ids(instance_id):
+            self.runners[runner_id] = {"RunnerReady": {}}
+
+    def make_fail(self, instance_id: str) -> None:
+        for runner_id in self._runner_ids(instance_id):
+            self.runners[runner_id] = {"RunnerFailed": {"errorMessage": "Out of memory"}}
+
+    def drop(self, instance_id: str) -> bool:
+        """exo lets go of it, as when exo restarts. False when it was not there."""
+        if instance_id not in self.instances:
+            return False
+        for runner_id in self._runner_ids(instance_id):
+            self.runners.pop(runner_id, None)
+        del self.instances[instance_id]
+        return True
+
+
 class FakeNodeAgent:
     """Stands in for the node-agents on every Mac: keeps the VMs in memory, keyed by Mac and VM name."""
 
@@ -153,6 +244,7 @@ class FakeNodeAgent:
         self.authorized_keys: dict[tuple[str, str], list[str]] = {}
         # (Mac name, VM name) → the TCP ports open in the VM's firewall, as last sent.
         self.open_ports: dict[tuple[str, str], list[int]] = {}
+        self.exo = FakeExo()
 
     def handle(self, node: Node, method: str, path: str, json: dict[str, Any] | None) -> dict[str, Any] | None:
         """Returns the response body, or None for "404 not found"."""
@@ -161,6 +253,8 @@ class FakeNodeAgent:
 
         if method == "POST" and path_parts == ["inference-engine", "restart"]:
             return {}
+        if path.startswith("/inference-engine/exo/"):
+            return self.exo.handle(method, path.removeprefix("/inference-engine/exo/"), json)
 
         if method == "POST" and path_parts == ["vms"]:
             if self.refuse_creating:
@@ -493,7 +587,9 @@ def make_node(database_session: AsyncSession) -> Callable[..., Awaitable[Node]]:
         total_memory_in_gigabytes: int = 128,
         last_heartbeat_at: datetime | None = None,
         status: str = "online",
+        **changes: Any,
     ) -> Node:
+        """changes: other columns, for example runs_language_models=True."""
         node = Node(
             name=name,
             agent_url=f"http://{name}.test:7070",
@@ -507,6 +603,7 @@ def make_node(database_session: AsyncSession) -> Callable[..., Awaitable[Node]]:
             reserved_memory_in_gigabytes=8,
             reserved_disk_in_gigabytes=50,
             last_heartbeat_at=last_heartbeat_at or datetime.now(UTC),
+            **changes,
         )
         database_session.add(node)
         await database_session.commit()
@@ -568,7 +665,9 @@ def background_instance_service(
     audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
     role_service = get_role_service(get_role_repository(database_session), audit_log_service)
     auth_service = get_auth_service(fake_auth_repository, settings)
-    user_service = get_user_service(get_user_repository(database_session), role_service, auth_service, audit_log_service)
+    user_service = get_user_service(
+        get_user_repository(database_session), role_service, auth_service, audit_log_service
+    )
     return get_instance_service(
         get_instance_repository(database_session),
         get_node_service(FakeNodeAgentRepository(database_session, fake_node_agent), audit_log_service),
@@ -583,3 +682,36 @@ def background_instance_service(
 def background_node_service(database_session: AsyncSession, fake_node_agent: FakeNodeAgent) -> NodeService:
     audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
     return get_node_service(FakeNodeAgentRepository(database_session, fake_node_agent), audit_log_service)
+
+
+@pytest.fixture
+def background_inference_service(
+    database_session: AsyncSession, fake_auth_repository: FakeAuthRepository, fake_node_agent: FakeNodeAgent
+) -> InferenceService:
+    """The inference service as app/worker.py builds it for the scheduled checks, with the fakes plugged in."""
+    settings = get_settings()
+    audit_log_service = get_audit_log_service(get_audit_log_repository(database_session))
+    role_service = get_role_service(get_role_repository(database_session), audit_log_service)
+    auth_service = get_auth_service(fake_auth_repository, settings)
+    user_service = get_user_service(
+        get_user_repository(database_session), role_service, auth_service, audit_log_service
+    )
+    node_service = get_node_service(FakeNodeAgentRepository(database_session, fake_node_agent), audit_log_service)
+    system_settings_service = get_system_settings_service(
+        get_system_settings_repository(database_session), audit_log_service
+    )
+    language_model_service = get_language_model_service(
+        get_language_model_repository(database_session),
+        node_service,
+        user_service,
+        system_settings_service,
+        audit_log_service,
+    )
+    return get_inference_service(
+        get_inference_repository(database_session),
+        language_model_service,
+        node_service,
+        system_settings_service,
+        user_service,
+        audit_log_service,
+    )

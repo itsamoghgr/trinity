@@ -12,7 +12,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import ConflictError, ExternalServiceError
-from app.modules.language_models.models import LanguageModel
+from app.modules.language_models.models import LanguageModel, LanguageModelCopy
 
 HUGGING_FACE_URL = "https://huggingface.co"
 HUGGING_FACE_REQUEST_TIMEOUT_IN_SECONDS = 20
@@ -53,6 +53,35 @@ class LanguageModelRepository:
     async def delete_model(self, language_model: LanguageModel) -> None:
         await self.database_session.delete(language_model)
         await self.database_session.flush()
+
+    # ── Copies on the Macs ──────────────────────────────────────────────────
+
+    async def list_copies(self) -> list[LanguageModelCopy]:
+        return list(await self.database_session.scalars(select(LanguageModelCopy)))
+
+    async def list_copies_of_model(self, language_model_id: uuid.UUID) -> list[LanguageModelCopy]:
+        return list(
+            await self.database_session.scalars(
+                select(LanguageModelCopy).where(LanguageModelCopy.language_model_id == language_model_id)
+            )
+        )
+
+    async def list_copies_on_node_for_update(self, node_id: uuid.UUID) -> list[LanguageModelCopy]:
+        """Locked until the request ends, so a plan and a report for the same Mac do not mix."""
+        return list(
+            await self.database_session.scalars(
+                select(LanguageModelCopy).where(LanguageModelCopy.node_id == node_id).with_for_update()
+            )
+        )
+
+    async def add_copy(self, copy: LanguageModelCopy) -> LanguageModelCopy:
+        self.database_session.add(copy)
+        await self.database_session.flush()
+        return copy
+
+    async def save_copy(self, copy: LanguageModelCopy) -> LanguageModelCopy:
+        await self.database_session.flush()
+        return copy
 
     # ── Hugging Face ────────────────────────────────────────────────────────
 

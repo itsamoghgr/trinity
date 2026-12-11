@@ -6,6 +6,7 @@ to the auth module: an outside data source reached over HTTP.
 
 import uuid
 from typing import Any
+from urllib.parse import urlencode
 
 import httpx
 from sqlalchemy import select
@@ -95,6 +96,13 @@ class NodeRepository:
 
     async def restart_inference_engine(self, node: Node) -> None:
         await self._send_to_agent(node, "POST", "/inference-engine/restart")
+
+    async def ask_inference_engine(
+        self, node: Node, method: str, path: str, query: list[tuple[str, str]], json: dict[str, Any] | None
+    ) -> dict[str, Any]:
+        query_text = f"?{urlencode(query)}" if query else ""
+        exo_path = f"/inference-engine/exo/{path.lstrip('/')}{query_text}"
+        return await self._send_to_agent(node, method, exo_path, json=json)
 
     async def get_virtual_machine(self, node: Node, virtual_machine_name: str) -> dict[str, Any] | None:
         response = await self._send_to_agent(node, "GET", f"/vms/{virtual_machine_name}", missing_is_fine=True)

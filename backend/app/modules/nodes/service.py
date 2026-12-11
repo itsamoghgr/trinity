@@ -5,10 +5,13 @@ Other modules call this service. They never use this module's repository or mode
 Changes are recorded with AuditLogService, which depends on no other module.
 """
 
+import hashlib
+import hmac
 import ipaddress
 import secrets
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any
 from urllib.parse import urlsplit
 
 from app.core.errors import AuthenticationError, ConflictError, InvalidRequestError, NotFoundError
@@ -157,6 +160,10 @@ class NodeService:
         means the Mac still holds instances. Deleted instances keep their history without the Mac.
         """
         node = await self._get_node_or_raise(node_id)
+        if node.language_model_memory_in_gigabytes:
+            raise ConflictError(
+                f"{node.name} has language models loaded. Unload them, or switch its language models off, first."
+            )
         if node.allocated_cpu_cores or node.allocated_memory_in_gigabytes or node.allocated_disk_in_gigabytes:
             raise ConflictError(
                 f"{node.name} still has instances on it. Delete them first, then remove the Mac. "
@@ -190,6 +197,10 @@ class NodeService:
             node.inference_engine_state = reported_state if known_state else None
             node.inference_engine_version = (report.inference_engine.version or "")[:50] or None
             node.inference_engine_problem = (report.inference_engine.problem or "")[:1000] or None
+            if report.inference_engine.exo_node_id:
+                node.inference_engine_node_id = report.inference_engine.exo_node_id[:200]
+        if "thunderbolt_address" in report.model_fields_set:
+            node.thunderbolt_address = self._usable_thunderbolt_address(report.thunderbolt_address)
         return self._to_response(await self.node_repository.save_node(node))
 
     async def _follow_reported_address(self, node: Node, reported_address: str) -> None:
@@ -330,6 +341,63 @@ class NodeService:
         node.allocated_disk_in_gigabytes = max(0, node.allocated_disk_in_gigabytes - size.disk_in_gigabytes)
         await self.node_repository.save_node(node)
 
+    # ── Language models, used by the language models and inference modules ───
+
+    async def reserve_language_model_memory(self, memory_by_node: dict[uuid.UUID, int]) -> bool:
+        """Takes memory on each Mac for a model being loaded, all or nothing. False when one of them lacks room
+        (instances may have taken it: first come, first served) or is not online.
+
+        Locks the rows like choose_and_reserve_node, in a fixed order, until the request's transaction ends.
+        """
+        nodes: list[Node] = []
+        for node_id in sorted(memory_by_node):
+            node = await self.node_repository.get_node_by_id_for_update(node_id)
+            if node is None or node.status != NodeStatus.ONLINE or not self._has_recent_heartbeat(node):
+                return False
+            if self._free_memory_in_gigabytes(node) < memory_by_node[node_id]:
+                return False
+            nodes.append(node)
+        for node in nodes:
+            node.language_model_memory_in_gigabytes += memory_by_node[node.id]
+            await self.node_repository.save_node(node)
+        return True
+
+    async def release_language_model_memory(self, memory_by_node: dict[uuid.UUID, int]) -> None:
+        for node_id in sorted(memory_by_node):
+            node = await self.node_repository.get_node_by_id_for_update(node_id)
+            if node is None:
+                continue
+            node.language_model_memory_in_gigabytes = max(
+                0, node.language_model_memory_in_gigabytes - memory_by_node[node_id]
+            )
+            await self.node_repository.save_node(node)
+
+    async def ask_inference_engine(
+        self,
+        node_id: uuid.UUID,
+        method: str,
+        path: str,
+        query: list[tuple[str, str]] | None = None,
+        json: dict[str, Any] | None = None,
+    ) -> dict[str, Any]:
+        """Sends a request to exo on that Mac, through its node-agent (exo's own API has no login)."""
+        node = await self._get_node_or_raise(node_id)
+        return await self.node_repository.ask_inference_engine(node, method, path, query or [], json)
+
+    async def sign_for_node(self, node_id: uuid.UUID, message: str) -> str:
+        """A signature only that Mac's node-agent can check (with its agent token), for example a ticket that
+        lets another Mac copy a model from it. The agent token itself never leaves the backend."""
+        node = await self._get_node_or_raise(node_id)
+        return hmac.new(node.agent_token.encode(), message.encode(), hashlib.sha256).hexdigest()
+
+    @staticmethod
+    def _usable_thunderbolt_address(reported_address: str | None) -> str | None:
+        try:
+            address = ipaddress.IPv4Address((reported_address or "").strip())
+        except ValueError:
+            return None
+        return None if address.is_loopback or address.is_unspecified else str(address)
+
     # ── VMs on a node, used by the instances module ──────────────────────────
 
     async def create_virtual_machine(
@@ -389,7 +457,13 @@ class NodeService:
 
     @staticmethod
     def _free_memory_in_gigabytes(node: Node) -> int:
-        return node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes - node.allocated_memory_in_gigabytes
+        """What neither macOS, instances nor loaded language models hold."""
+        return (
+            node.total_memory_in_gigabytes
+            - node.reserved_memory_in_gigabytes
+            - node.allocated_memory_in_gigabytes
+            - node.language_model_memory_in_gigabytes
+        )
 
     @staticmethod
     def _free_disk_in_gigabytes(node: Node) -> int:
@@ -468,5 +542,8 @@ class NodeService:
                 state=InferenceEngineState(node.inference_engine_state) if node.inference_engine_state else None,
                 version=node.inference_engine_version,
                 problem=node.inference_engine_problem,
+                exo_node_id=node.inference_engine_node_id,
             ),
+            language_model_memory_in_gigabytes=node.language_model_memory_in_gigabytes,
+            thunderbolt_address=node.thunderbolt_address,
         )

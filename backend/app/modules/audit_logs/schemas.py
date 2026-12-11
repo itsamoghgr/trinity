@@ -90,6 +90,10 @@ class AuditAction(StrEnum):
     # Someone added a Hugging Face model to the library; details hold the pinned revision.
     LANGUAGE_MODEL_ADDED = "language_model.added"
     LANGUAGE_MODEL_REMOVED = "language_model.removed"
+    # Loaded by hand; details hold its Macs and memory. Unloaded: details hold the reason (by_hand, idle,
+    # failed, engine_stopped); no actor when Trinity did it.
+    LANGUAGE_MODEL_LOADED = "language_model.loaded"
+    LANGUAGE_MODEL_UNLOADED = "language_model.unloaded"
 
 
 class AuditLogEntryResponse(BaseModel):

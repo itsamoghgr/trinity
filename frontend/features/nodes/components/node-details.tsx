@@ -16,6 +16,7 @@ import { useHasPermission } from "@/features/profile/profile-hooks"
 import { isNodeNotFound, useNode } from "../node-hooks"
 import type { Node } from "../node-types"
 import { NodeLanguageModelsCard } from "./node-language-models-card"
+import { NodeModelsCard } from "./node-models-card"
 import { describeHeartbeat, NodeActionsMenu } from "./node-row"
 import { NodeStatusBadge } from "./node-status-badge"
 
@@ -66,6 +67,7 @@ export function NodeDetails({ nodeId }: { nodeId: string }) {
       <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,3fr)_minmax(0,2fr)]">
         <div className="flex min-w-0 flex-col gap-6">
           <NodeLanguageModelsCard node={node} />
+          <NodeModelsCard node={node} />
           <CapacityCard node={node} />
           <InstancesCard node={node} />
         </div>
@@ -99,12 +101,13 @@ function NodeHeader({ node }: { node: Node }) {
   )
 }
 
-/** How much of the Mac instances use, out of what is left after the amount kept for macOS. */
+/** How much of the Mac instances (and, for memory, language models) use, out of what is not kept for macOS. */
 function CapacityCard({ node }: { node: Node }) {
+  const modelMemory = node.language_model_memory_in_gigabytes
   return (
     <Card>
       <CardHeader>
-        <CardTitle>Given to instances</CardTitle>
+        <CardTitle>{modelMemory > 0 ? "Given to instances and models" : "Given to instances"}</CardTitle>
         <CardDescription>
           Kept free for macOS: {node.reserved_cpu_cores} CPU cores, {node.reserved_memory_in_gigabytes} GB memory,{" "}
           {node.reserved_disk_in_gigabytes} GB disk. Change it with Manage › Edit.
@@ -120,12 +123,20 @@ function CapacityCard({ node }: { node: Node }) {
               used={node.allocated_cpu_cores}
               maximum={node.total_cpu_cores - node.reserved_cpu_cores}
             />
-            <UsageBar
-              label="Memory"
-              used={node.allocated_memory_in_gigabytes}
-              maximum={node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes}
-              unit="GB"
-            />
+            <div className="flex flex-col gap-1.5">
+              <UsageBar
+                label="Memory"
+                used={node.allocated_memory_in_gigabytes + modelMemory}
+                maximum={node.total_memory_in_gigabytes - node.reserved_memory_in_gigabytes}
+                unit="GB"
+              />
+              {modelMemory > 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  {node.allocated_memory_in_gigabytes} GB for instances and {modelMemory} GB for loaded language
+                  models. Whichever asks first gets the memory.
+                </p>
+              ) : null}
+            </div>
             <UsageBar
               label="Disk"
               used={node.allocated_disk_in_gigabytes}

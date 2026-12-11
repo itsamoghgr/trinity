@@ -119,7 +119,7 @@ async def test_language_models_are_off_on_a_new_mac(client, admin, make_node):
     node = (await client.get(f"/api/nodes/{mac.id}", headers=authorization_headers(admin))).json()
 
     assert node["runs_language_models"] is False
-    assert node["inference_engine"] == {"state": None, "version": None, "problem": None}
+    assert node["inference_engine"] == {"state": None, "version": None, "problem": None, "exo_node_id": None}
 
 
 async def test_an_admin_switches_language_models_on_and_the_mac_learns_it_from_its_heartbeat(
@@ -159,7 +159,12 @@ async def test_an_employee_cannot_switch_language_models_on(client, employee, ma
 
 async def test_the_mac_reports_how_exo_is_doing(client, admin, make_node):
     mac = await make_node()
-    report = {"state": "failed", "version": "1.0.71", "problem": "exo does not answer. See ~/.trinity/logs/exo.log"}
+    report = {
+        "state": "failed",
+        "version": "1.0.71",
+        "problem": "exo does not answer. See ~/.trinity/logs/exo.log",
+        "exo_node_id": "12D3KooWExoIdOfThisMac",
+    }
 
     await client.post(
         f"/api/nodes/{mac.id}/heartbeat", json=heartbeat(inference_engine=report), headers=agent_headers(mac)

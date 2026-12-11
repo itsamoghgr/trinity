@@ -5,8 +5,10 @@
     POST   /api/language-models           add a model (language_models.add)
     DELETE /api/language-models/{id}      remove one (language_models.manage, or whoever added it)
 
-    GET    /api/language-models/inference-engine-settings?node_id=…
-           for setup-mac.sh, with the Mac's agent token: the secrets exo needs on that Mac
+    For a Mac's node-agent, with its agent token:
+    GET    /api/language-models/inference-engine-settings?node_id=…   the secrets exo needs on that Mac
+    GET    /api/language-models/copies/plan?node_id=…                 the models it should have, and where from
+    PUT    /api/language-models/copies/report?node_id=…               how its copies are going
 """
 
 import uuid
@@ -14,8 +16,12 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, status
 
+from app.modules.inference.dependencies import get_inference_service
+from app.modules.inference.service import InferenceService
 from app.modules.language_models.dependencies import get_language_model_service
 from app.modules.language_models.schemas import (
+    CopyPlanResponse,
+    CopyReportRequest,
     InferenceEngineSettingsResponse,
     LanguageModelAddRequest,
     LanguageModelCheckRequest,
@@ -53,8 +59,28 @@ async def get_inference_engine_settings(
     agent_token: Annotated[str | None, Depends(get_agent_token)],
     language_model_service: LanguageModelServiceDependency,
 ):
-    """Called by setup-mac.sh with the Mac's agent token instead of a user login."""
+    """Called by the node-agent with the Mac's agent token instead of a user login."""
     return await language_model_service.get_inference_engine_settings(node_id, agent_token)
+
+
+@router.get("/copies/plan", response_model=CopyPlanResponse)
+async def plan_copies(
+    node_id: uuid.UUID,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    language_model_service: LanguageModelServiceDependency,
+):
+    """Called by the node-agent after every heartbeat: the models its Mac should have, and where to get each."""
+    return await language_model_service.plan_copies(node_id, agent_token)
+
+
+@router.put("/copies/report", status_code=status.HTTP_204_NO_CONTENT)
+async def report_copies(
+    node_id: uuid.UUID,
+    request: CopyReportRequest,
+    agent_token: Annotated[str | None, Depends(get_agent_token)],
+    language_model_service: LanguageModelServiceDependency,
+) -> None:
+    await language_model_service.report_copies(node_id, agent_token, request)
 
 
 @router.post(
@@ -77,7 +103,13 @@ async def add_model(
 
 @router.delete("/{model_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def remove_model(
-    model_id: uuid.UUID, current_user: LanguageModelViewer, language_model_service: LanguageModelServiceDependency
+    model_id: uuid.UUID,
+    current_user: LanguageModelViewer,
+    language_model_service: LanguageModelServiceDependency,
+    inference_service: Annotated[InferenceService, Depends(get_inference_service)],
 ) -> None:
-    """The service checks that the caller has language_models.manage or added this model."""
+    """The service checks that the caller has language_models.manage or added this model. A loaded model is
+    refused (InferenceService cannot be asked by LanguageModelService, which it depends on). Its copies on the
+    Macs go with it: each node-agent deletes the files once the model is no longer in its plan."""
+    await inference_service.ensure_model_is_not_loaded(model_id)
     await language_model_service.remove_model(model_id, current_user)

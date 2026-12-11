@@ -10,10 +10,13 @@ import { TableCell, TableRow } from "@/components/ui/table"
 
 import { describeModelDetails, describeSize, useRemoveLanguageModel } from "../language-model-hooks"
 import type { LanguageModel } from "../language-model-types"
+import { LanguageModelCopies } from "./language-model-copies"
+import { LanguageModelLoadControls } from "./language-model-load-controls"
 
 /** Which columns hide on narrow screens. The table header uses the same classes. */
 export const COLUMN_VISIBILITY = {
   details: "hidden md:table-cell",
+  copies: "hidden sm:table-cell",
   license: "hidden lg:table-cell",
   addedBy: "hidden xl:table-cell",
 }
@@ -54,6 +57,12 @@ export function LanguageModelRow({ languageModel }: { languageModel: LanguageMod
           </span>
         </div>
       </TableCell>
+      <TableCell className={COLUMN_VISIBILITY.copies}>
+        <LanguageModelCopies copies={languageModel.copies} />
+      </TableCell>
+      <TableCell>
+        <LanguageModelLoadControls languageModel={languageModel} />
+      </TableCell>
       <TableCell className={COLUMN_VISIBILITY.license}>
         <span className="flex items-center gap-1.5">
           {languageModel.license ?? "Not stated"}
@@ -84,7 +93,7 @@ export function LanguageModelRow({ languageModel }: { languageModel: LanguageMod
               open={isConfirmOpen}
               onOpenChange={setIsConfirmOpen}
               title={`Remove ${modelName}?`}
-              description="It leaves the library, so nobody can chat with it or use it through the API. It can be added again later."
+              description="It leaves the library, so nobody can chat with it or use it through the API, and the Macs delete their copies. It can be added again later."
               confirmLabel="Remove model"
               onConfirm={confirmRemove}
               isDestructive

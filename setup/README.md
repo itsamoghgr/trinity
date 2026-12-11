@@ -64,7 +64,16 @@ shows how exo is doing and has **Restart exo**. Setup does only what needs admin
 When exo is switched on, the node-agent fetches the cluster key and the Hugging Face token from the
 backend with its agent token and keeps them in `~/.trinity/exo`, readable only by this user. Only exo
 with the same cluster key joins Trinity's cluster, and the key also encrypts the traffic between the
-Macs. Models are downloaded to `~/.trinity/models`, and stay there when the Mac is switched off.
+Macs.
+
+exo never downloads anything itself (`EXO_OFFLINE=true`): the node-agent does, exactly the revision the
+library checked. Every Mac with language models switched on gets a copy of every model in the library,
+because exo runs a model only from files on the Mac itself. The first Mac downloads it from Hugging Face;
+the others then copy it from that Mac over the Thunderbolt cables, which is much faster and uses the office
+internet once. A Mac without Thunderbolt, or whose copy failed, downloads from Hugging Face. Every file is
+checked against Hugging Face's checksums, and 20 GB of disk is always left free. Models are kept in
+`~/.trinity/models` (unfinished ones in `.unfinished`, resumed after a restart), stay there when the Mac is
+switched off, and are deleted when they leave the library. The Models page shows how each copy is going.
 
 The Hugging Face token, needed only for gated models such as Llama, is set in the portal under
 **Settings › System**. It is never shown again, and the Macs pick up a new one within 5 minutes.

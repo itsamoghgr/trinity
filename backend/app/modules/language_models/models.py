@@ -1,8 +1,9 @@
-"""Database table for the language model library. Only this module uses it."""
+"""Database tables for the language model library and its copies on the Macs. Only this module uses them."""
 
 import uuid
+from datetime import datetime
 
-from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, text
+from sqlalchemy import BigInteger, CheckConstraint, ForeignKey, UniqueConstraint, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base, CreatedAtColumn
@@ -38,3 +39,33 @@ class LanguageModel(CreatedAtColumn, Base):
     added_by_user_id: Mapped[uuid.UUID | None] = mapped_column(
         ForeignKey("users.id", ondelete="SET NULL"), index=True
     )
+
+
+class LanguageModelCopy(Base):
+    """A model on one Mac's disk, or on its way there. Every Mac with language models switched on gets a copy
+    of every model in the library; its node-agent downloads it or copies it from another Mac, and reports."""
+
+    __tablename__ = "language_model_copies"
+    __table_args__ = (
+        CheckConstraint(
+            "state IN ('waiting', 'downloading', 'copying', 'ready', 'failed')", name="state_allowed_values"
+        ),
+        CheckConstraint("source IN ('hugging_face', 'mac')", name="source_allowed_values"),
+        UniqueConstraint("language_model_id", "node_id"),
+    )
+    # eager_defaults: updated_at, which the database fills in, is read back right after saving.
+    __mapper_args__ = {"eager_defaults": True}
+
+    id: Mapped[uuid.UUID] = mapped_column(primary_key=True, server_default=text("uuidv7()"))
+    language_model_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("language_models.id", ondelete="CASCADE"))
+    node_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("nodes.id", ondelete="CASCADE"), index=True)
+    # waiting (for another Mac to finish downloading), downloading (from Hugging Face), copying (from another
+    # Mac over Thunderbolt), ready (complete, checked, and known to exo), failed (problem says why).
+    state: Mapped[str] = mapped_column(server_default="waiting")
+    # Where the files come from: "hugging_face", or "mac" (source_node_id, over Thunderbolt).
+    source: Mapped[str | None]
+    source_node_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("nodes.id", ondelete="SET NULL"))
+    bytes_done: Mapped[int] = mapped_column(BigInteger, server_default=text("0"))
+    bytes_total: Mapped[int | None] = mapped_column(BigInteger)
+    problem: Mapped[str | None]
+    updated_at: Mapped[datetime] = mapped_column(server_default=func.now(), onupdate=func.now())

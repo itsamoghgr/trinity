@@ -48,8 +48,13 @@ class Settings(BaseSettings):
     # script and launchd file); the node-agent starts it when language models are switched on for this
     # Mac in the portal, and writes its settings (exo.env) and the Hugging Face token there.
     inference_engine_folder: Path = Path.home() / ".trinity" / "exo"
-    # Where exo keeps the models it downloads.
+    # Where the models are, one folder each, as exo expects them. The node-agent downloads them (pinned to
+    # the revision the library checked) or copies them from another Mac; exo never downloads by itself.
     language_models_folder: Path = Path.home() / ".trinity" / "models"
+    # How often the node-agent asks the backend which models this Mac should have, and reports.
+    language_model_files_interval_in_seconds: int = 30
+    # Hugging Face, where models are downloaded from. Only changed for testing.
+    hugging_face_url: str = "https://huggingface.co"
     # exo's API on this Mac. It has no login: only the node-agent talks to it, on localhost.
     inference_engine_url: str = "http://127.0.0.1:52415"
     # The launchctl program. Only changed for testing.

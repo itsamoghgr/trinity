@@ -78,6 +78,8 @@ export function LanguageModelTable() {
               <TableHead className="pl-4">Model</TableHead>
               <TableHead className={COLUMN_VISIBILITY.details}>Details</TableHead>
               <TableHead>Memory</TableHead>
+              <TableHead className={COLUMN_VISIBILITY.copies}>On the Macs</TableHead>
+              <TableHead>Loaded</TableHead>
               <TableHead className={COLUMN_VISIBILITY.license}>License</TableHead>
               <TableHead className={COLUMN_VISIBILITY.addedBy}>Added by</TableHead>
               <TableHead className="w-10 pr-4">

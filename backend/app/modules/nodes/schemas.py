@@ -122,6 +122,8 @@ class InferenceEngineStatus(BaseModel):
     state: InferenceEngineState | None
     version: str | None
     problem: str | None
+    # exo's own id for the Mac, which its placements and state use. Kept from the last time exo ran.
+    exo_node_id: str | None = None
 
 
 class NodeResponse(BaseModel):
@@ -149,6 +151,10 @@ class NodeResponse(BaseModel):
     # The node-agent reads runs_language_models from its heartbeat answer and starts or stops exo to match.
     runs_language_models: bool
     inference_engine: InferenceEngineStatus
+    # Memory held by loaded language models; free_memory_in_gigabytes already leaves it out.
+    language_model_memory_in_gigabytes: int
+    # Where the other Macs copy models from over Thunderbolt; None without cables.
+    thunderbolt_address: str | None
 
 
 class NodeRegistrationResponse(BaseModel):
@@ -225,6 +231,7 @@ class InferenceEngineReport(BaseModel):
     state: str
     version: str | None = None
     problem: str | None = None
+    exo_node_id: str | None = None
 
 
 class HeartbeatRequest(BaseModel):
@@ -242,6 +249,8 @@ class HeartbeatRequest(BaseModel):
     instance_network: str = InstanceNetwork.PRIVATE.value
     # exo on this Mac; older agents leave it out.
     inference_engine: InferenceEngineReport | None = None
+    # The Mac's IPv4 address on its Thunderbolt Bridge, when cables are in; older agents leave it out.
+    thunderbolt_address: str | None = None
 
 
 class VirtualMachineSpecification(BaseModel):

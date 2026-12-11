@@ -5,6 +5,7 @@ import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { useSession } from "@/features/session/session-hooks"
 
 import { addLanguageModel, checkLanguageModel, fetchLanguageModels, removeLanguageModel } from "./language-model-api"
+import type { LanguageModelCopy } from "./language-model-types"
 
 const languageModelQueryKeys = {
   library: ["language-models"] as const,
@@ -18,6 +19,13 @@ export function useLanguageModels() {
     queryKey: languageModelQueryKeys.library,
     queryFn: fetchLanguageModels,
     enabled: session.status === "signed-in",
+    // Followed every 10 seconds while a Mac is downloading or copying a model, else every minute.
+    refetchInterval: (query) =>
+      query.state.data?.some((model) =>
+        model.copies.some((copy) => copy.state === "downloading" || copy.state === "copying")
+      )
+        ? 10_000
+        : 60_000,
   })
 }
 
@@ -60,4 +68,22 @@ export function describeModelDetails(model: {
     parts.push(`${Math.round(model.context_length / 1000)}K context`)
   }
   return parts.join(" · ")
+}
+
+/** "Ready", "Downloading 45%", "Copying from mac-studio-1 12%", for a model on one Mac. */
+export function describeCopy(copy: LanguageModelCopy): string {
+  const percentage =
+    copy.bytes_total && copy.bytes_total > 0 ? ` ${Math.floor((copy.bytes_done / copy.bytes_total) * 100)}%` : ""
+  switch (copy.state) {
+    case "ready":
+      return "Ready"
+    case "downloading":
+      return `Downloading${percentage}`
+    case "copying":
+      return `Copying from ${copy.source_node_name ?? "another Mac"}${percentage}`
+    case "failed":
+      return "Failed"
+    default:
+      return "Waiting for another Mac"
+  }
 }
