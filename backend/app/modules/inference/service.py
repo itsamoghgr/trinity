@@ -29,6 +29,7 @@ from app.core.errors import (
     ExternalServiceError,
     InvalidRequestError,
     NotFoundError,
+    PermissionDeniedError,
     ServiceBusyError,
     gateway_error_body,
 )
@@ -43,14 +44,23 @@ from app.modules.inference.schemas import (
     LanguageModelLoadResponse,
     LoadShareResponse,
     LoadState,
+    MacMemory,
     RequestOutcome,
     UnloadReason,
+    UsageByDay,
+    UsageByModel,
+    UsageByPerson,
+    UsageResponse,
+    UsageScope,
+    UsageTotals,
 )
 from app.modules.language_models.schemas import LanguageModelSummary
 from app.modules.language_models.service import LanguageModelService
 from app.modules.nodes.schemas import InferenceEngineAnswer, InferenceEngineState, NodeResponse, NodeStatus
 from app.modules.nodes.service import NodeService
+from app.modules.roles.schemas import PermissionKey
 from app.modules.system_settings.service import SystemSettingsService
+from app.modules.users.schemas import AuthenticatedUser
 from app.modules.users.service import UserService
 
 logger = get_logger(__name__)
@@ -67,6 +77,8 @@ LONGEST_LOADING_TIME = timedelta(minutes=30)
 # A gateway request for a model that is loading waits this long for it, checking exo this often.
 LONGEST_WAIT_FOR_A_LOAD_IN_SECONDS = 10 * 60
 SECONDS_BETWEEN_LOAD_CHECKS = 2.0
+# The usage pages cover this many days.
+USAGE_DAYS_COVERED = 30
 # A non-streamed answer is read for its token counts only up to this size.
 LONGEST_ANSWER_READ_FOR_USAGE_IN_BYTES = 10 * 1024 * 1024
 
@@ -517,6 +529,85 @@ class InferenceService:
                 await self.inference_repository.record_request(record)
             except Exception:
                 logger.exception("inference.request_not_recorded", model=record.hugging_face_repository)
+
+    # ── Usage and memory, for the portal ────────────────────────────────────
+
+    async def get_usage(self, current_user: AuthenticatedUser, scope: UsageScope) -> UsageResponse:
+        """Requests and tokens over the last 30 days: the caller's own, or (language_models.manage) everyone's."""
+        if scope == UsageScope.EVERYONE and PermissionKey.LANGUAGE_MODELS_MANAGE not in current_user.permission_keys:
+            raise PermissionDeniedError("Only people with language_models.manage see everyone's usage.")
+        since = datetime.now(UTC) - timedelta(days=USAGE_DAYS_COVERED)
+        user_id = current_user.id if scope == UsageScope.MINE else None
+        by_day = [
+            UsageByDay(day=group.date(), requests=requests, prompt_tokens=prompt, completion_tokens=completion)
+            for group, requests, prompt, completion in await self.inference_repository.sum_requests(
+                since, user_id, "day"
+            )
+        ]
+        by_model = [
+            UsageByModel(
+                hugging_face_repository=group, requests=requests, prompt_tokens=prompt, completion_tokens=completion
+            )
+            for group, requests, prompt, completion in await self.inference_repository.sum_requests(
+                since, user_id, "model"
+            )
+        ]
+        by_person: list[UsageByPerson] = []
+        if scope == UsageScope.EVERYONE:
+            for group, requests, prompt, completion in await self.inference_repository.sum_requests(
+                since, None, "person"
+            ):
+                person = await self._find_user(group)
+                by_person.append(
+                    UsageByPerson(
+                        user_id=group,
+                        full_name=person.full_name if person else None,
+                        email=person.email if person else None,
+                        requests=requests,
+                        prompt_tokens=prompt,
+                        completion_tokens=completion,
+                    )
+                )
+            by_person.sort(key=lambda row: row.prompt_tokens + row.completion_tokens, reverse=True)
+        by_model.sort(key=lambda row: row.prompt_tokens + row.completion_tokens, reverse=True)
+        return UsageResponse(
+            scope=scope,
+            days_covered=USAGE_DAYS_COVERED,
+            totals=UsageTotals(
+                requests=sum(row.requests for row in by_day),
+                prompt_tokens=sum(row.prompt_tokens for row in by_day),
+                completion_tokens=sum(row.completion_tokens for row in by_day),
+            ),
+            by_day=by_day,
+            by_model=by_model,
+            by_person=by_person,
+        )
+
+    async def get_memory_split(self) -> list[MacMemory]:
+        """Each Mac's memory: kept for macOS, held by instances, held by loaded models, and free (first come,
+        first served). So people can see why a model is "busy"."""
+        return [
+            MacMemory(
+                node_name=node.name,
+                is_online=node.status == NodeStatus.ONLINE,
+                runs_language_models=node.runs_language_models,
+                total_in_gigabytes=node.total_memory_in_gigabytes,
+                kept_for_macos_in_gigabytes=node.reserved_memory_in_gigabytes,
+                instances_in_gigabytes=node.allocated_memory_in_gigabytes,
+                language_models_in_gigabytes=node.language_model_memory_in_gigabytes,
+                free_in_gigabytes=max(0, node.free_memory_in_gigabytes),
+            )
+            for node in sorted(await self.node_service.list_nodes(), key=lambda node: node.name)
+            if node.last_heartbeat_at is not None
+        ]
+
+    async def _find_user(self, user_id: uuid.UUID | None):
+        if user_id is None:
+            return None
+        try:
+            return await self.user_service.get_user(user_id)
+        except NotFoundError:
+            return None
 
     async def _to_response(
         self, load: LanguageModelLoad, nodes_by_id: dict[uuid.UUID, NodeResponse]

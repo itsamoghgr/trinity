@@ -3,9 +3,11 @@
 import Link from "next/link"
 import { usePathname } from "next/navigation"
 import {
+  ActivityIcon,
   BrainCircuitIcon,
   HouseIcon,
   InboxIcon,
+  MessagesSquareIcon,
   MonitorIcon,
   ScrollTextIcon,
   ServerIcon,
@@ -45,10 +47,22 @@ const NAVIGATION_ITEMS: MainNavigationItem[] = [
   { title: "Home", href: "/", icon: HouseIcon },
   { title: "Instances", href: "/instances", icon: ServerIcon },
   {
+    title: "Chat",
+    href: "/chat",
+    icon: MessagesSquareIcon,
+    anyOfPermissionKeys: ["language_models.use"],
+  },
+  {
     title: "Models",
     href: "/models",
     icon: BrainCircuitIcon,
     anyOfPermissionKeys: ["language_models.use", "language_models.add", "language_models.manage"],
+  },
+  {
+    title: "Usage",
+    href: "/usage",
+    icon: ActivityIcon,
+    anyOfPermissionKeys: ["language_models.use", "language_models.manage"],
   },
   { title: "Settings", href: "/settings", icon: SettingsIcon },
 ]

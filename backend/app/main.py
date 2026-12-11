@@ -9,6 +9,7 @@ from app.modules.api_keys.router import router as api_keys_router
 from app.modules.audit_logs.router import router as audit_logs_router
 from app.modules.auth.router import router as auth_router
 from app.modules.client_logs.router import router as client_logs_router
+from app.modules.conversations.router import router as conversations_router
 from app.modules.inference.router import gateway_router
 from app.modules.inference.router import router as inference_router
 from app.modules.instances.router import router as instances_router
@@ -44,6 +45,7 @@ app.include_router(language_models_router)
 app.include_router(inference_router)
 app.include_router(api_keys_router)
 app.include_router(gateway_router)
+app.include_router(conversations_router)
 
 
 @app.get("/api/health", tags=["health"])

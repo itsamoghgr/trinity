@@ -17,3 +17,30 @@ export type LanguageModelLoad = {
   loaded_at: string
   last_used_at: string
 }
+
+export type UsageScope = "mine" | "everyone"
+
+export type UsageTotals = { requests: number; prompt_tokens: number; completion_tokens: number }
+
+/** Requests and tokens over the last days_covered days, as GET /api/inference/usage returns them. */
+export type Usage = {
+  scope: UsageScope
+  days_covered: number
+  totals: UsageTotals
+  by_day: (UsageTotals & { day: string })[]
+  by_model: (UsageTotals & { hugging_face_repository: string })[]
+  /** Only for "everyone". full_name and email are null when the account was removed. */
+  by_person: (UsageTotals & { user_id: string | null; full_name: string | null; email: string | null })[]
+}
+
+/** How one Mac's memory is split, in GB. */
+export type MacMemory = {
+  node_name: string
+  is_online: boolean
+  runs_language_models: boolean
+  total_in_gigabytes: number
+  kept_for_macos_in_gigabytes: number
+  instances_in_gigabytes: number
+  language_models_in_gigabytes: number
+  free_in_gigabytes: number
+}

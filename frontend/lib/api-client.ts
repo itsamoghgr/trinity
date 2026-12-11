@@ -67,8 +67,53 @@ export async function callBackend<ResponseBody>(
   return responseBody as ResponseBody
 }
 
-/** The backend answers { detail: "message" }, or a list of problems when a form field is invalid. */
+/**
+ * Posts to the backend and hands back the answer's body as it streams in, for answers that arrive bit by bit
+ * (server-sent events). Errors before the stream starts become an ApiError, as with callBackend.
+ * signal: aborting it stops the request.
+ */
+export async function streamFromBackend(
+  path: string,
+  body: unknown,
+  signal: AbortSignal
+): Promise<ReadableStream<Uint8Array>> {
+  const { data } = await getSupabaseClient().auth.getSession()
+  const accessToken = data.session?.access_token
+  const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" }
+  if (accessToken) {
+    headers.Authorization = `Bearer ${accessToken}`
+  }
+
+  let response: Response
+  try {
+    response = await fetch(path, { method: "POST", headers, body: JSON.stringify(body), signal })
+  } catch (error) {
+    if (signal.aborted) {
+      throw error
+    }
+    throw new ApiError("Cannot reach Trinity. Check your connection and try again.", 0)
+  }
+  if (!response.ok || !response.body) {
+    const responseBody: unknown = await response.json().catch(() => null)
+    const requestId = response.headers.get(REQUEST_ID_HEADER)
+    let message = readErrorMessage(responseBody, response.status)
+    if (response.status >= 500 && response.status !== 503 && requestId) {
+      message = `${message} (reference: ${requestId})`
+    }
+    throw new ApiError(message, response.status, requestId)
+  }
+  return response.body
+}
+
+/** The backend answers { detail: "message" }, or a list of problems when a form field is invalid.
+ * Answers passed on from the language models have OpenAI's shape: { error: { message } }. */
 function readErrorMessage(responseBody: unknown, status: number): string {
+  if (responseBody && typeof responseBody === "object" && "error" in responseBody) {
+    const error = (responseBody as { error: unknown }).error
+    if (error && typeof error === "object" && typeof (error as { message?: unknown }).message === "string") {
+      return (error as { message: string }).message
+    }
+  }
   if (responseBody && typeof responseBody === "object" && "detail" in responseBody) {
     const detail = (responseBody as { detail: unknown }).detail
     if (typeof detail === "string") {

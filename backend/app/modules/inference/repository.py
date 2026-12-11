@@ -5,6 +5,8 @@ exo itself is reached through the nodes service (each Mac's node-agent), not fro
 """
 
 import uuid
+from datetime import datetime
+from typing import Any
 
 from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
@@ -77,3 +79,28 @@ class InferenceRepository:
         async with self.session_factory() as session:
             session.add(language_model_request)
             await session.commit()
+
+    async def sum_requests(
+        self, since: datetime, user_id: uuid.UUID | None, group_by: str
+    ) -> list[tuple[Any, int, int, int]]:
+        """(group, requests, prompt tokens, completion tokens) since then, for one person or everyone.
+        group_by: "day", "model" or "person"."""
+        group = {
+            "day": func.date_trunc("day", LanguageModelRequest.created_at),
+            "model": LanguageModelRequest.hugging_face_repository,
+            "person": LanguageModelRequest.user_id,
+        }[group_by]
+        query = (
+            select(
+                group,
+                func.count(),
+                func.coalesce(func.sum(LanguageModelRequest.prompt_tokens), 0),
+                func.coalesce(func.sum(LanguageModelRequest.completion_tokens), 0),
+            )
+            .where(LanguageModelRequest.created_at >= since)
+            .group_by(group)
+            .order_by(group)
+        )
+        if user_id is not None:
+            query = query.where(LanguageModelRequest.user_id == user_id)
+        return [tuple(row) for row in await self.database_session.execute(query)]

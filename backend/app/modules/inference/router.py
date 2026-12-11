@@ -4,6 +4,8 @@ InferenceService.
     GET    /api/inference/loads         what is loaded, where, and how much memory (any language model permission)
     POST   /api/inference/loads         load a model (language_models.manage); 503 "busy" when no Macs have room
     DELETE /api/inference/loads/{id}    unload it (language_models.manage)
+    GET    /api/inference/usage?scope=  requests and tokens, last 30 days: mine, or everyone's (manage)
+    GET    /api/inference/memory        each Mac's memory: macOS, instances, models, free (any permission)
 
 The gateway, OpenAI-compatible, with an API key or a portal login and language_models.use. Errors come in
 OpenAI's shape ({"error": {"message": ...}}):
@@ -20,7 +22,14 @@ from fastapi.responses import StreamingResponse
 
 from app.core.errors import InvalidRequestError
 from app.modules.inference.dependencies import get_gateway_caller, get_inference_service
-from app.modules.inference.schemas import GatewayCaller, LanguageModelLoadRequest, LanguageModelLoadResponse
+from app.modules.inference.schemas import (
+    GatewayCaller,
+    LanguageModelLoadRequest,
+    LanguageModelLoadResponse,
+    MacMemory,
+    UsageResponse,
+    UsageScope,
+)
 from app.modules.inference.service import InferenceService
 from app.modules.roles.schemas import PermissionKey
 from app.modules.users.dependencies import require_any_permission, require_permission
@@ -57,6 +66,20 @@ async def load_model(
 @router.delete("/loads/{load_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def unload(load_id: uuid.UUID, current_user: LanguageModelManager, inference_service: InferenceServiceDependency):
     await inference_service.unload(load_id, current_user)
+
+
+@router.get("/usage", response_model=UsageResponse)
+async def get_usage(
+    current_user: LanguageModelViewer,
+    inference_service: InferenceServiceDependency,
+    scope: UsageScope = UsageScope.MINE,
+):
+    return await inference_service.get_usage(current_user, scope)
+
+
+@router.get("/memory", response_model=list[MacMemory])
+async def get_memory_split(current_user: LanguageModelViewer, inference_service: InferenceServiceDependency):
+    return await inference_service.get_memory_split()
 
 
 @gateway_router.get("/models")

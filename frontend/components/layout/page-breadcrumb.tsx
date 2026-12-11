@@ -20,6 +20,9 @@ const PAGE_TITLES: Record<string, string> = {
   settings: "Settings",
   profile: "Profile",
   "ssh-keys": "SSH keys",
+  "api-keys": "API keys",
+  chat: "Chat",
+  usage: "Usage",
   security: "Security",
   appearance: "Appearance",
   about: "About",
@@ -36,6 +39,7 @@ const PAGE_TITLES: Record<string, string> = {
 const ITEM_TITLES: Record<string, string> = {
   instances: "Instance",
   nodes: "Mac",
+  chat: "Conversation",
 }
 
 type Crumb = { title: string; href: string }

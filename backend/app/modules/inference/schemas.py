@@ -3,7 +3,7 @@
 import uuid
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime
 from enum import StrEnum
 
 from pydantic import BaseModel
@@ -75,3 +75,54 @@ class GatewayAnswer:
     status_code: int
     content_type: str
     body: AsyncIterator[bytes]
+
+
+class UsageScope(StrEnum):
+    MINE = "mine"
+    EVERYONE = "everyone"  # language_models.manage
+
+
+class UsageTotals(BaseModel):
+    requests: int
+    prompt_tokens: int
+    completion_tokens: int
+
+
+class UsageByDay(UsageTotals):
+    day: date
+
+
+class UsageByModel(UsageTotals):
+    hugging_face_repository: str
+
+
+class UsageByPerson(UsageTotals):
+    user_id: uuid.UUID | None
+    # None when the person's account was removed.
+    full_name: str | None
+    email: str | None
+
+
+class UsageResponse(BaseModel):
+    """Requests and tokens over the last days_covered days: mine, or everyone's."""
+
+    scope: UsageScope
+    days_covered: int
+    totals: UsageTotals
+    by_day: list[UsageByDay]
+    by_model: list[UsageByModel]
+    # Only for scope "everyone".
+    by_person: list[UsageByPerson]
+
+
+class MacMemory(BaseModel):
+    """How one Mac's memory is split, in GB, for the Models page. Nothing else about the Mac."""
+
+    node_name: str
+    is_online: bool
+    runs_language_models: bool
+    total_in_gigabytes: int
+    kept_for_macos_in_gigabytes: int
+    instances_in_gigabytes: int
+    language_models_in_gigabytes: int
+    free_in_gigabytes: int
